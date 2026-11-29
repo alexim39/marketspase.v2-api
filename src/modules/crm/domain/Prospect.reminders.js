@@ -38,6 +38,10 @@ export const bucketFollowUps = (items = [], now = new Date()) => {
       name,
       followUpDate: at,
       daysOverdue: diffDays < 0 ? Math.abs(diffDays) : 0,
+      stage: stage ?? 'New',
+      priority: p?.priority ?? 'normal',
+      source: p?.prospectSource ?? '',
+      convertedPartnerId: p?.convertedPartnerId ?? null,
     };
     if (diffDays < 0) out.overdue.push(entry);
     else if (diffDays === 0) out.today.push(entry);

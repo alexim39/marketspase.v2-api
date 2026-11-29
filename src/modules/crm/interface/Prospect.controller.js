@@ -120,7 +120,7 @@ export const makeProspectController = (uc, opts = {}) => {
       filter.$or = [{ name: rx }, { surname: rx }, { username: rx }, { phone: rx }, { email: rx }];
     }
     const rows = await PartnersModel.find(filter)
-      .select('name surname username phone email accountState kycStatus createdAt')
+      .select('name surname username phone email accountState kycStatus profileImage lastSeenAt createdAt')
       .sort({ createdAt: -1 })
       .limit(Math.min(Math.max(Number(q?.limit) || 100, 1), 200))
       .lean();
@@ -135,6 +135,8 @@ export const makeProspectController = (uc, opts = {}) => {
         email: row.email ?? '',
         accountState: row.accountState ?? 'member',
         kycStatus: row.kycStatus ?? 'not_started',
+        profileImage: row.profileImage ?? null,
+        lastSeenAt: row.lastSeenAt ?? null,
         joinedAt: row.createdAt ?? null,
       })),
       success: true,
