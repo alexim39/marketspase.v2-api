@@ -55,7 +55,16 @@ export class MongoProspectRepository {
       base._id = { $in: ids };
     }
     const filter = { ...base };
-    if (stage) filter['status.stage'] = stage;
+    if (stage === 'New') {
+      // Legacy prospects never had `status.stage` written; they read as New in
+      // the UI and in stageCounts, so the filter must include the implicit case.
+      filter.$and = [
+        ...(filter.$and ?? []),
+        { $or: [{ 'status.stage': 'New' }, { 'status.stage': { $exists: false } }, { 'status.stage': null }] },
+      ];
+    } else if (stage) {
+      filter['status.stage'] = stage;
+    }
     const [items, total, stageRows] = await Promise.all([
       ProspectModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       ProspectModel.countDocuments(filter),
