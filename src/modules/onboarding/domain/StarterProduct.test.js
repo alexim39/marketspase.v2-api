@@ -53,6 +53,14 @@ describe('activation plans', () => {
     assert.equal(starterProductByTier('unknown'), null);
   });
 
+  it('keeps every plan gallery free of duplicate images', () => {
+    for (const plan of STARTER_PRODUCTS) {
+      const urls = plan.images.map((image) => image.url);
+      assert.equal(new Set(urls).size, urls.length, `${plan.sku} repeats a gallery image`);
+      assert.ok(urls.length >= 2, `${plan.sku} needs more than one gallery image`);
+    }
+  });
+
   it('prices lifetime upgrades from the current Signature price', () => {
     assert.equal(
       upgradePriceFor({ signaturePrice: 38000, credit: 12500 }),

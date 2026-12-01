@@ -23,7 +23,6 @@ const essentialImages = [
   { url: '/img/activation-clothe2.jpeg', alt: 'MarketSpase Essential set - look two', order: 1 },
   { url: '/img/activation-clothe3.jpeg', alt: 'MarketSpase Essential set - look three', order: 2 },
   { url: '/img/activation-clothe4.jpeg', alt: 'MarketSpase Essential set - look four', order: 3 },
-  { url: '/img/activation-clothe5.jpeg', alt: 'MarketSpase Essential set - look five', order: 4 },
 ];
 
 export const SIGNATURE_STARTER_PRODUCT = Object.freeze({
