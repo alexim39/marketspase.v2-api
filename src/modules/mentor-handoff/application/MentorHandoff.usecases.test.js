@@ -96,7 +96,7 @@ describe('mentor handoff playbook', () => {
   });
 
   it('renders member and mentor names without leaving placeholders', () => {
-    const template = findMentorHandoffTemplate('welcome_first_step');
+    const template = findMentorHandoffTemplate('no_pressure_call');
     const text = renderMentorHandoffTemplate(template, {
       memberName: 'Bola Ade',
       mentorName: 'Ada Obi',
@@ -104,6 +104,19 @@ describe('mentor handoff playbook', () => {
     assert.match(text, /Bola Ade/);
     assert.match(text, /Ada Obi/);
     assert.doesNotMatch(text, /\{\{\w+\}\}/);
+  });
+
+  it('welcomes the member without inserting the mentor name into the sentence', () => {
+    const template = findMentorHandoffTemplate('welcome_first_step');
+    const text = renderMentorHandoffTemplate(template, {
+      memberName: 'Precious Moses',
+      mentorName: 'Ada Obi',
+    });
+    assert.equal(
+      text,
+      'Hi Precious Moses, I’m your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
+    );
+    assert.doesNotMatch(text, /Ada Obi|I’m you,/);
   });
 
   it('lists templates with their full approved copy', () => {

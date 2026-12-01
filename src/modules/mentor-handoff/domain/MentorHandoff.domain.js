@@ -20,7 +20,7 @@ export const MENTOR_HANDOFF_TEMPLATES = Object.freeze([
     key: 'welcome_first_step',
     label: 'Warm welcome + first step',
     subject: 'Welcome to the team — your first step',
-    body: 'Hi {{memberName}}, I’m {{mentorName}}, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
+    body: 'Hi {{memberName}}, I’m your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
   },
   {
     key: 'quick_checkin',
