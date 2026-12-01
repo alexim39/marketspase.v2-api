@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { open, seal } from '../../../shared/security/fieldCrypto.js';
+import { dobCalendarDate, dobCalendarParts } from '../../../shared/domain/DateOfBirth.js';
 
 const ADDRESS_FIELDS = ['street', 'city', 'state', 'country'];
 
@@ -465,20 +466,10 @@ const partnersSchema = mongoose.Schema(
  * the birthday job queries on). Exported for the job, the backfill and tests.
  * @returns {{dobMonth: number|null, dobDay: number|null}}
  */
-export const dobParts = (dob) => {
-  if (dob === undefined || dob === null || (typeof dob === 'string' && dob.trim() === '')) {
-    return { dobMonth: null, dobDay: null };
-  }
-  const d = dob instanceof Date ? dob : new Date(dob);
-  if (Number.isNaN(d.getTime())) return { dobMonth: null, dobDay: null };
-  return { dobMonth: d.getMonth() + 1, dobDay: d.getDate() };
-};
+export const dobParts = (dob) => dobCalendarParts(dob);
 
 /** Document-save path (create + .save()). Testable without Mongo. */
-const dobText = (value) => {
-  if (value instanceof Date) return value.toISOString();
-  return String(value ?? '').trim();
-};
+const dobText = (value) => dobCalendarDate(value) ?? '';
 
 export const applyDobSave = (doc) => {
   if (typeof doc.isModified === 'function' && !doc.isModified('dobDatePicker')) return false;

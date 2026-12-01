@@ -1,4 +1,6 @@
 import { ValidationException } from '../../../shared/domain/AppError.js';
+import { open } from '../../../shared/security/fieldCrypto.js';
+import { dobCalendarDate } from '../../../shared/domain/DateOfBirth.js';
 import { lenientRole } from './PartnerRole.js';
 import { partnerCapabilities } from './PartnerCapabilities.js';
 
@@ -66,9 +68,29 @@ export const createSignupEntity = (input) => {
 export const baseUsernameFor = (name, surname) =>
   (name.charAt(0) + surname).toLowerCase().replace(/[^a-z0-9]/g, '');
 
+/**
+ * Lean repository reads return the sealed values exactly as stored. Open the
+ * PII fields that are not covered by the model's find hooks (DOB) and keep the
+ * address safe for callers that bypass those hooks.
+ */
+const openPartnerPii = (partner) => {
+  if (partner.dobDatePicker !== undefined) {
+    partner.dobDatePicker = dobCalendarDate(open(partner.dobDatePicker));
+  }
+  if (partner.address && typeof partner.address === 'object') {
+    for (const key of ['street', 'city', 'state', 'country']) {
+      const value = partner.address[key];
+      if (value !== undefined && value !== null && value !== '') {
+        partner.address[key] = open(value);
+      }
+    }
+  }
+};
+
 /** Strip secrets before anything leaves the Application layer. */
 export const toSafePartner = (doc) => {
   const o = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  openPartnerPii(o);
   delete o.password;
   delete o.resetPasswordToken;
   delete o.resetPasswordExpires;
