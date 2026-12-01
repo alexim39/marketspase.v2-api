@@ -30,6 +30,8 @@ export const AUDIT_ACTIONS = Object.freeze([
 'wallet.withdraw.request',
 'wallet.withdraw.paid',
 'wallet.withdraw.refund',
+'wallet.transfer.send',
+'wallet.transfer.reverse',
 'wallet.admin.credit',
 'commission.release',
 'commission.auto_release',

@@ -18,6 +18,22 @@ const transactionSchema = new mongoose.Schema({
   status: String,
   paymentMethod: String,
   transactionType: String,
+  // Wallet-to-wallet transfer metadata. Legacy rows leave these unset.
+  transferId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'WalletTransfer',
+    default: null,
+    index: true,
+  },
+  counterpartyId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Partner',
+    default: null,
+  },
+  counterpartyName: { type: String, default: null },
+  counterpartyUsername: { type: String, default: null },
+  direction: { type: String, enum: ['in', 'out'], default: null },
+  note: { type: String, default: null, maxlength: 140 },
   // Withdrawal destination — stored on the record (previously email-only,
   // leaving the admin queue blind about where to pay). Absent on legacy rows.
   bank: { type: String, default: null },

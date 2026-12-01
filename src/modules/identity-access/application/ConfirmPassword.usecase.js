@@ -15,10 +15,11 @@ export class ConfirmPasswordUseCase {
     this.hasher = hasher;
   }
 
-  async execute({ partnerId, password } = {}) {
+  async execute({ partnerId, password, action = 'withdrawal' } = {}) {
+    const actionLabel = action === 'transfer' ? 'transfer' : 'withdrawal';
     const plain = String(password ?? '');
     if (!plain.trim()) {
-      throw new ValidationException('Enter your account password to confirm this withdrawal');
+      throw new ValidationException(`Enter your account password to confirm this ${actionLabel}`);
     }
     if (!this.partners?.findPasswordHash || !this.hasher?.compare) {
       throw new ValidationException('Password confirmation is unavailable right now');
@@ -32,7 +33,7 @@ export class ConfirmPasswordUseCase {
     const matches = await this.hasher.compare(plain, hash).catch(() => false);
     if (!matches) {
       throw new AppError(
-        'Incorrect password. The withdrawal was not started.',
+        `Incorrect password. The ${actionLabel} was not started.`,
         422,
         'INVALID_PASSWORD',
         undefined,
