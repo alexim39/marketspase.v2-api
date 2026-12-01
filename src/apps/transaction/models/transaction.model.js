@@ -32,7 +32,9 @@ const transactionSchema = new mongoose.Schema({
   },
   counterpartyName: { type: String, default: null },
   counterpartyUsername: { type: String, default: null },
-  direction: { type: String, enum: ['in', 'out'], default: null },
+  // Unset on legacy rows and non-transfer transactions. A `null` default
+  // would fail enum validation on every ordinary wallet insert.
+  direction: { type: String, enum: ['in', 'out'], default: undefined },
   note: { type: String, default: null, maxlength: 140 },
   // Withdrawal destination — stored on the record (previously email-only,
   // leaving the admin queue blind about where to pay). Absent on legacy rows.
