@@ -226,7 +226,7 @@ export class GetActionsUseCase {
         priority: isTraining ? 'high' : 'medium',
         category: isTraining ? 'training-due' : 'growth',
         title: isTraining ? `${m.label} overdue` : m.label,
-        detail: isTraining ? `${m.action} — upline confirms` : m.action,
+        detail: isTraining ? `${m.action} — Ora confirms` : m.action,
         link: isTraining ? '/dashboard/training' : '/dashboard/progress',
       });
     }

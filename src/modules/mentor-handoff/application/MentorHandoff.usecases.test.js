@@ -96,7 +96,7 @@ describe('mentor handoff playbook', () => {
   });
 
   it('renders member and mentor names without leaving placeholders', () => {
-    const template = findMentorHandoffTemplate('no_pressure_call');
+    const template = findMentorHandoffTemplate('welcome_first_step');
     const text = renderMentorHandoffTemplate(template, {
       memberName: 'Bola Ade',
       mentorName: 'Ada Obi',
@@ -106,17 +106,17 @@ describe('mentor handoff playbook', () => {
     assert.doesNotMatch(text, /\{\{\w+\}\}/);
   });
 
-  it('welcomes the member without inserting the mentor name into the sentence', () => {
+  it('welcomes the member with the mentor name in the introduction', () => {
     const template = findMentorHandoffTemplate('welcome_first_step');
     const text = renderMentorHandoffTemplate(template, {
       memberName: 'Precious Moses',
-      mentorName: 'Ada Obi',
+      mentorName: 'Alex Imenwo',
     });
     assert.equal(
       text,
-      'Hi Precious Moses, I’m your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
+      'Hi Precious Moses, I’m Alex Imenwo, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
     );
-    assert.doesNotMatch(text, /Ada Obi|I’m you,/);
+    assert.doesNotMatch(text, /I’m you,/);
   });
 
   it('lists templates with their full approved copy', () => {
@@ -139,6 +139,7 @@ describe('mentor handoff playbook', () => {
     assert.equal(calls.messages[0].recipientId, memberId);
     assert.equal(calls.messages[0].kind, 'direct');
     assert.match(calls.messages[0].body, /Bola Ade/);
+    assert.match(calls.messages[0].body, /Ada Obi/);
     assert.match(calls.messages[0].body, /\/dashboard\/messages\?chat=/);
 
     assert.equal(calls.mail.length, 1);
