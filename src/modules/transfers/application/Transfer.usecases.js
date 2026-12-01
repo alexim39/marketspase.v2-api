@@ -149,7 +149,7 @@ export class LookupTransferRecipientUseCase {
     const filter = recipientFilter(normalized);
     const recipient = await this.partners
       .findOne({ ...filter, suspendedAt: null })
-      .select('name surname username email phone accountState kycStatus')
+      .select('name surname username email phone profileImage lastSeenAt accountState kycStatus')
       .lean();
     if (!recipient) return { match: null };
     const emailMatch = normalized.kind === 'email';
@@ -165,6 +165,10 @@ export class LookupTransferRecipientUseCase {
         name: buildDisplayName(recipient),
         username: recipient.username ?? '',
         accountState: recipient.accountState ?? 'member',
+        photo: recipient.profileImage ? String(recipient.profileImage) : null,
+        lastSeenAt: recipient.lastSeenAt
+          ? new Date(recipient.lastSeenAt).toISOString()
+          : null,
         contactHint,
         matchType: emailMatch ? 'email' : phoneMatch ? 'phone' : 'username',
         isSelf: String(recipient._id ?? recipient.id) === String(partnerId ?? ''),
