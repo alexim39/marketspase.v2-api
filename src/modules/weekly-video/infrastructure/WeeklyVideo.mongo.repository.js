@@ -320,6 +320,23 @@ export class MongoWeeklyVideoRepository {
     return WeeklyVideoProgressModel.countDocuments(filter);
   }
 
+  /**
+   * Unique member views for a page of videos. One progress row exists per
+   * member per video (enforced by the unique index), so the row count is the
+   * view count and needs no separate write path.
+   */
+  async countProgressForVideos(videoIds = []) {
+    const ids = [...new Set(videoIds.map(String))]
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    if (ids.length === 0) return {};
+    const rows = await WeeklyVideoProgressModel.aggregate([
+      { $match: { videoId: { $in: ids } } },
+      { $group: { _id: '$videoId', count: { $sum: 1 } } },
+    ]);
+    return Object.fromEntries(rows.map((row) => [String(row._id), Number(row.count) || 0]));
+  }
+
   async getComment(videoId, partnerId) {
     return shapeComment(
       await WeeklyVideoCommentModel.findOne({ videoId, partnerId }).lean(),

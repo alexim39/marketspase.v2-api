@@ -350,13 +350,14 @@ export class CurrentWeeklyVideoUseCase {
         engagement,
       };
     }
-    const [progress, reflection, commentCount] = await Promise.all([
+    const [progress, reflection, commentCount, viewCount] = await Promise.all([
       this.repo.getProgress(video.id, partnerId),
       this.repo.getComment(video.id, partnerId),
       this.repo.countComments(video.id, { visibleOnly: true }),
+      this.repo.countProgressForVideo(video.id),
     ]);
     return {
-      video,
+      video: { ...video, viewCount: Number(viewCount) || 0 },
       progress,
       reflection,
       commentCount,
@@ -374,15 +375,17 @@ export class ListWeeklyVideosUseCase {
   async execute({ partnerId, limit = 50 }) {
     const videos = await this.repo.listPublished(limit);
     const ids = videos.map((video) => video.id);
-    const progressRows = ids.length > 0
-      ? await this.repo.listProgressForPartner(partnerId, ids)
-      : [];
+    const [progressRows, viewCounts] = await Promise.all([
+      ids.length > 0 ? this.repo.listProgressForPartner(partnerId, ids) : [],
+      ids.length > 0 ? this.repo.countProgressForVideos(ids) : {},
+    ]);
     const progressByVideo = new Map(progressRows.map((row) => [String(row.videoId), row]));
     return {
       items: videos.map((video) => {
         const progress = shapeProgress(progressByVideo.get(video.id));
         return {
           ...video,
+          viewCount: Number(viewCounts[video.id] ?? 0) || 0,
           progress,
           reflected: Boolean(progressByVideo.get(video.id)?.reflectionAt),
         };
@@ -400,14 +403,15 @@ export class GetWeeklyVideoUseCase {
   async execute({ partnerId, id }) {
     const video = await this.repo.findPublishedById(id);
     if (!video) throw new NotFoundException('Weekly video not found');
-    const [progress, reflection, commentCount, engagement] = await Promise.all([
+    const [progress, reflection, commentCount, engagement, viewCount] = await Promise.all([
       this.repo.getProgress(id, partnerId),
       this.repo.getComment(id, partnerId),
       this.repo.countComments(id, { visibleOnly: true }),
       engagementFor(this.repo, partnerId),
+      this.repo.countProgressForVideo(id),
     ]);
     return {
-      video,
+      video: { ...video, viewCount: Number(viewCount) || 0 },
       progress,
       reflection,
       commentCount,
@@ -435,7 +439,14 @@ export class StartWeeklyVideoWatchUseCase {
       sessionId,
       durationSeconds: Number(video.durationSeconds),
     });
-    return { video, progress, sessionId };
+    // The progress row is unique per member, so count after the upsert. A
+    // first watch raises the count; a returning member does not.
+    const viewCount = await this.repo.countProgressForVideo(id);
+    return {
+      video: { ...video, viewCount: Number(viewCount) || 0 },
+      progress,
+      sessionId,
+    };
   }
 }
 

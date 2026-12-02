@@ -55,6 +55,8 @@ const repo = (overrides = {}) => ({
   listPublishedForEngagement: async () => [],
   listProgressForPartner: async () => [],
   startProgress: async () => progress,
+  countProgressForVideo: async () => 3,
+  countProgressForVideos: async () => ({}),
   listProgressForVideo: async () => ({ rows: [], total: 0, completed: 0 }),
   statsForVideo: async () => ({ started: 0, completed: 0, comments: 0, visibleComments: 0 }),
   authorLabels: async () => ({}),
@@ -99,6 +101,7 @@ describe('weekly video routes', () => {
     assert.equal(current.status, 200);
     const currentBody = await current.json();
     assert.equal(currentBody.data.video.title, 'Lead with clarity');
+    assert.equal(currentBody.data.video.viewCount, 3);
 
     const start = await fetch(`${base}/v1/weekly-videos/${VIDEO_ID}/watch/start`, {
       method: 'POST',
@@ -108,6 +111,7 @@ describe('weekly video routes', () => {
     assert.equal(start.status, 200);
     const startBody = await start.json();
     assert.ok(startBody.data.sessionId);
+    assert.equal(startBody.data.video.viewCount, 3);
   });
 
   it('locks comments until the member completes the watch', async () => {

@@ -37,6 +37,8 @@ const fakeRepo = (overrides = {}) => ({
   getRawProgress: async () => null,
   startProgress: async () => ({ watchedSeconds: 0, percent: 0, completed: false }),
   updateProgress: async () => ({ watchedSeconds: 10, percent: 1.67, completed: false }),
+  countProgressForVideo: async () => 3,
+  countProgressForVideos: async () => ({}),
   getComment: async () => null,
   upsertComment: async ({ body, partnerId }) => ({
     id: 'comment-1',
