@@ -149,11 +149,18 @@ export class GetPublicLandingUseCase {
     const handle = String(username ?? '').trim();
     if (!/^[A-Za-z0-9._-]{2,80}$/.test(handle)) throw new ValidationException('Invalid page');
     const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const doc = await this.partners.findOne({
-      username: new RegExp(`^${escaped}$`, 'i'),
-      accountState: { $in: [null, 'member', 'partner'] },
-    }).select([
-      'username', 'name', 'surname', 'profileImage',
+    // Reading the public page is the visit. Increment atomically in the same
+    // query so concurrent visitors cannot overwrite each other's count and a
+    // failed/unknown page never records a view.
+    const doc = await this.partners.findOneAndUpdate(
+      {
+        username: new RegExp(`^${escaped}$`, 'i'),
+        accountState: { $in: [null, 'member', 'partner'] },
+      },
+      { $inc: { visits: 1 } },
+      { new: true },
+    ).select([
+      'username', 'name', 'surname', 'profileImage', 'visits',
       ...LANDING_FIELDS,
     ].join(' ')).lean();
     if (!doc) throw new NotFoundException('Page not found');
@@ -167,6 +174,7 @@ export class GetPublicLandingUseCase {
       username: doc.username,
       name: [doc.name, doc.surname].filter(Boolean).join(' ') || doc.username,
       profileImage: doc.profileImage ?? '',
+      visits: Number(doc.visits ?? 0) || 0,
       landing: Object.fromEntries(LANDING_FIELDS.map((key) => [
         key,
         key === 'opportunityPoints'
