@@ -4,6 +4,17 @@ import { TutorialModel } from '../infrastructure/Tutorial.mongo.js';
 import { TutorialViewModel } from '../infrastructure/Tutorial.views.mongo.js';
 
 const oid = (v) => String(v);
+const clampOrder = (value) => Math.min(Math.max(Number(value) || 1, 1), 10000);
+
+/** Append after the last tutorial in the same area. */
+const nextOrderForArea = async (tutorials, area) => {
+  const last = await tutorials
+    .findOne({ area })
+    .sort({ order: -1, createdAt: -1 })
+    .select('order')
+    .lean();
+  return Math.min((Number(last?.order) || 0) + 1, 10000);
+};
 const shaped = (t) => t ? {
   id: oid(t._id ?? t.id),
   title: t.title,
@@ -96,7 +107,7 @@ export class ListAdminTutorialsUseCase {
 
   async execute({ limit = 100 } = {}) {
     const lim = Math.min(Math.max(Number(limit) || 100, 1), 200);
-    const rows = await this.tutorials.find({}).sort({ createdAt: -1 }).limit(lim).lean();
+    const rows = await this.tutorials.find({}).sort({ area: 1, order: 1, createdAt: 1 }).limit(lim).lean();
     return { items: (rows ?? []).map(shaped), total: (rows ?? []).length };
   }
 }
@@ -108,19 +119,22 @@ export class CreateTutorialUseCase {
     this.tutorials = tutorials ?? TutorialModel;
   }
 
-  async execute({ adminId, url, title, description = '', area = 'Start', order = 0, active = true }) {
+  async execute({ adminId, url, title, description = '', area = 'Start', order = null, active = true }) {
     const id = extractYouTubeId(url);
     if (!id) throw new ValidationException('Paste a valid YouTube link (watch, youtu.be, shorts or embed)');
     const cleanTitle = String(title ?? '').trim().slice(0, 120);
     if (cleanTitle.length < 3) throw new ValidationException('Title is required');
     if (!TUTORIAL_AREAS.includes(area)) throw new ValidationException('Invalid area');
+    const resolvedOrder = order === null || order === undefined || order === ''
+      ? await nextOrderForArea(this.tutorials, area)
+      : clampOrder(order);
     const doc = await this.tutorials.create({
       title: cleanTitle,
       description: String(description ?? '').trim().slice(0, 500),
       youtubeId: id,
       url: String(url ?? '').trim().slice(0, 300),
       area,
-      order: Math.min(Math.max(Number(order) || 0, 0), 10000),
+      order: resolvedOrder,
       active: active !== false,
       createdBy: adminId ?? null,
     });
@@ -138,6 +152,7 @@ export class UpdateTutorialUseCase {
   async execute({ tutorialId, patch = {} }) {
     const doc = await this.tutorials.findById(tutorialId);
     if (!doc) throw new NotFoundException('Tutorial not found');
+    const previousArea = doc.area;
     if (patch.url !== undefined) {
       const id = extractYouTubeId(patch.url);
       if (!id) throw new ValidationException('Paste a valid YouTube link (watch, youtu.be, shorts or embed)');
@@ -154,7 +169,11 @@ export class UpdateTutorialUseCase {
       if (!TUTORIAL_AREAS.includes(patch.area)) throw new ValidationException('Invalid area');
       doc.area = patch.area;
     }
-    if (patch.order !== undefined) doc.order = Math.min(Math.max(Number(patch.order) || 0, 0), 10000);
+    if (patch.order !== undefined) {
+      doc.order = clampOrder(patch.order);
+    } else if (patch.area !== undefined && patch.area !== previousArea) {
+      doc.order = await nextOrderForArea(this.tutorials, patch.area);
+    }
     if (patch.active !== undefined) doc.active = patch.active !== false && patch.active !== 'false';
     await doc.save();
     return { tutorial: shaped(doc.toObject?.() ?? doc) };

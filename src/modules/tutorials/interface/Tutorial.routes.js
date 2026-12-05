@@ -17,7 +17,7 @@ const CreateSchema = z.object({
   title: z.string().trim().min(3).max(120),
   description: z.string().trim().max(500).optional().default(''),
   area: z.enum(TUTORIAL_AREAS).optional().default('Start'),
-  order: z.coerce.number().int().min(0).max(10000).optional().default(0),
+  order: z.coerce.number().int().min(1).max(10000).optional(),
   active: z.boolean().optional().default(true),
 });
 const UpdateSchema = z.object({
@@ -25,7 +25,7 @@ const UpdateSchema = z.object({
   title: z.string().trim().min(3).max(120).optional(),
   description: z.string().trim().max(500).optional(),
   area: z.enum(TUTORIAL_AREAS).optional(),
-  order: z.coerce.number().int().min(0).max(10000).optional(),
+  order: z.coerce.number().int().min(1).max(10000).optional(),
   active: z.boolean().optional(),
 }).refine((b) => Object.keys(b).length > 0, { message: 'Nothing to update' });
 
