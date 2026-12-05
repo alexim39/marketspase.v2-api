@@ -1,7 +1,19 @@
 /** YouTube URL → video id. Accepts watch, youtu.be, shorts, embed and raw ids. */
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
-export const TUTORIAL_AREAS = ['Start', 'Prospects', 'Sessions', 'Wallet', 'Team', 'Grow'];
+export const TUTORIAL_AREAS = [
+  'Start',
+  'Products',
+  'Customers',
+  'Prospects',
+  'Wallet',
+  'Team',
+  'Promote',
+  'Academy',
+  'Community',
+  'Account',
+  'Ora',
+];
 
 export function extractYouTubeId(input) {
   const raw = String(input ?? '').trim();

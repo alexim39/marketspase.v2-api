@@ -24,5 +24,17 @@ test('embed uses nocookie and thumbnails resolve', () => {
 });
 
 test('tutorial areas cover the platform flows', () => {
-  assert.deepEqual(TUTORIAL_AREAS, ['Start', 'Prospects', 'Sessions', 'Wallet', 'Team', 'Grow']);
+  assert.deepEqual(TUTORIAL_AREAS, [
+    'Start',
+    'Products',
+    'Customers',
+    'Prospects',
+    'Wallet',
+    'Team',
+    'Promote',
+    'Academy',
+    'Community',
+    'Account',
+    'Ora',
+  ]);
 });
