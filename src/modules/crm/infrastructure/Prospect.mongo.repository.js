@@ -137,7 +137,7 @@ export class MongoProspectRepository {
    */
   async stageDistribution(partnerId, start, end) {
     const rows = await ProspectModel.aggregate([
-      { $match: { partnerId, deletedAt: null, createdAt: { $gte: start, $lte: end } } },
+      { $match: { partnerId: { $in: matchPartnerIds(partnerId) }, deletedAt: null, createdAt: { $gte: start, $lte: end } } },
       { $group: { _id: { $ifNull: ['$status.stage', 'New'] }, count: { $sum: 1 } } },
     ]);
     return Object.fromEntries(rows.map((r) => [r._id, r.count]));
