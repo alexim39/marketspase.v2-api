@@ -4,7 +4,11 @@ import { TutorialModel } from '../infrastructure/Tutorial.mongo.js';
 import { TutorialViewModel } from '../infrastructure/Tutorial.views.mongo.js';
 
 const oid = (v) => String(v);
-const clampOrder = (value) => Math.min(Math.max(Number(value) || 1, 1), 10000);
+const clampOrder = (value) => {
+  const order = Number(value);
+  if (!Number.isFinite(order)) return 0;
+  return Math.min(Math.max(Math.round(order), 0), 10000);
+};
 
 /** Append after the last tutorial in the same area. */
 const nextOrderForArea = async (tutorials, area) => {
