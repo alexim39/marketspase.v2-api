@@ -6,7 +6,7 @@ import { MongoAuditStore } from '../src/modules/audit/infrastructure/Audit.store
 /**
  * Seed the first Academy course: Initial Planning Orientation (IPO).
  *
- * Idempotent: re-running updates the same IPO course and the four lessons by
+ * Idempotent: re-running updates the same IPO course and the five lessons by
  * title instead of creating duplicates. All videos are public YouTube links;
  * MarketSpase stores only the URL, id, thumbnail and duration.
  */
@@ -15,10 +15,10 @@ const COURSE = {
   title: 'Initial Planning Orientation (IPO)',
   tagline: 'Understand the business, the money flow and your first 30 days.',
   description:
-    'IPO is the first step in the MarketSpase Academy. Learn how a network-marketing business earns, how commissions move from a customer order to the field, what professional follow-up looks like, and the simple rhythm that makes the first 30 days count. Finish all four lessons and pass each quiz. Your IPO rank training is recorded automatically.',
+    'IPO is the first step in the MarketSpase Academy. Start with the official orientation video, then learn how a network-marketing business earns, how commissions move from a customer order to the field, what professional follow-up looks like, and the simple rhythm that makes the first 30 days count. Finish all five lessons and pass each quiz. Your IPO rank training is recorded automatically.',
   milestone: 'ipo',
   status: 'published',
-  coverUrl: 'https://i.ytimg.com/vi/RzOgum0ybNM/hqdefault.jpg',
+  coverUrl: 'https://i.ytimg.com/vi/36S9h93Sdlk/hqdefault.jpg',
 };
 
 const youtube = (id) => ({
@@ -28,6 +28,60 @@ const youtube = (id) => ({
 });
 
 const LESSONS = [
+  {
+    title: 'Start here: the official IPO orientation',
+    summary: 'The complete MarketSpase IPO orientation: business model, commission flow, professional standard and your first 30 days. Video: MarketSpase.',
+    youtubeId: '36S9h93Sdlk',
+    durationSec: 703,
+    body: `This is the official MarketSpase Initial Planning Orientation. Watch it before you invite prospects, sell products or build a team. It gives you the full picture in one sitting, then the four deep-dive lessons help you practise each part.
+
+The business model: MarketSpase income comes from real product sales and team product sales. There is no salary, no tenure reward and no recruitment-only shortcut. Retail customers create repeat revenue; a trained team lets the business grow beyond your personal hours.
+
+The money flow: commissions move from Pending to Released to Paid. Refunds, cancellations and reversals claw commission back. Your in-app ledger is the single source of truth, so review it weekly and keep your account qualified.
+
+The professional standard: learn daily, talk to people daily, follow up on time, keep your promises and treat every prospect with respect. Before inviting anyone, be able to explain the product problem, the earning model and the first 30 days simply.
+
+The first-30-days rhythm: use week one as foundation week, then present daily, follow up, log every touch in the CRM and review your numbers weekly. Completing IPO is a required milestone toward Builder, alongside QSG and one personal recruit.
+
+Trust and compliance come first. There are no income guarantees and no recruitment-only shortcuts. Products and customer trust come before growth.`,
+    takeaways: [
+      'Income comes from real product sales and team product sales, not salary, tenure or hype.',
+      'Retail customers create repeat revenue; a trained team lets the business scale beyond your hours.',
+      'Commissions move Pending -> Released -> Paid, and the in-app ledger is the source of truth.',
+      'The professional standard is learn daily, talk daily, follow up on time and keep promises.',
+      'Your first 30 days are a rhythm: foundation week, daily conversations, CRM logging and weekly review.',
+      'Products and customer trust come before growth; there are no income guarantees.',
+    ],
+    transcript:
+      'Video summary (not verbatim) - The official MarketSpase IPO orientation explains the business model, the two growth engines, the commission lifecycle, the professional standard, the first-30-days rhythm, how to explain the offer simply, the Builder rank milestone and the trust/compliance commitment. Watch the full video, then use the four deep-dive lessons to put each part into practice.',
+    quiz: [
+      {
+        q: 'What is the primary source of income in MarketSpase?',
+        options: ['A fixed salary from the company', 'Product sales and team product sales', 'Recruitment fees only'],
+        answer: 1,
+      },
+      {
+        q: 'Which sequence describes the commission lifecycle?',
+        options: ['Paid -> Pending -> Released', 'Pending -> Released -> Paid', 'Released -> Paid -> Pending'],
+        answer: 1,
+      },
+      {
+        q: 'What should you be able to explain before inviting a prospect?',
+        options: ['The product problem, earning model and first 30 days', 'A guaranteed income', 'Only the compensation plan'],
+        answer: 0,
+      },
+      {
+        q: 'Which habit belongs in the professional standard?',
+        options: ['Learn daily, talk daily and follow up on time', 'Wait for perfect confidence', 'Promise guaranteed income'],
+        answer: 0,
+      },
+      {
+        q: 'What comes before growth?',
+        options: ['Products and customer trust', 'More recruits at any cost', 'Big launches only'],
+        answer: 0,
+      },
+    ],
+  },
   {
     title: 'The business model: how you earn',
     summary: 'Why products come first, how the network works, and what separates a real business from hype. Video: Frazer Brookes.',
