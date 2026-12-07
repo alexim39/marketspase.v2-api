@@ -22,11 +22,66 @@ const COURSES = [
     title: 'Quick Start Guide (QSG)',
     tagline: 'From first conversation to your first recruit — the first 14 days.',
     description:
-      'QSG turns your IPO foundation into action. You will set up your working tools, learn a respectful invitation, present and follow up with confidence, and onboard your first recruit so the system can duplicate. Complete all four lessons and pass each quiz. Your QSG rank training is recorded automatically.',
+      'QSG turns your IPO foundation into action. Start with the official orientation video, then set up your working tools, learn a respectful invitation, present and follow up with confidence, and onboard your first recruit so the system can duplicate. Complete all five lessons and pass each quiz. Your QSG rank training is recorded automatically.',
     milestone: 'qsg',
     sortOrder: 1,
-    coverUrl: 'https://i.ytimg.com/vi/WI9Xhxh__zY/hqdefault.jpg',
+    coverUrl: 'https://i.ytimg.com/vi/XgI65Y9u-a0/hqdefault.jpg',
     lessons: [
+      {
+        title: 'Start here: the official QSG orientation',
+        summary: 'The complete MarketSpase QSG orientation: business cockpit, professional invitation, presentation, follow-up and your first recruit. Video: MarketSpase.',
+        youtubeId: 'XgI65Y9u-a0',
+        durationSec: 765,
+        body: `This is the official MarketSpase Quick Start Guide. Watch it after IPO and before you start inviting. It turns the IPO foundation into a 14-day action plan: set up the cockpit, invite professionally, present and follow up, then onboard your first recruit so the system can duplicate.
+
+The cockpit: complete your profile and public page, learn the CRM and pipeline, build a 50-name service list, protect calendar time and respect consent from the first message. Every contact should enter the pipeline the same day with a next action.
+
+The invitation: use context, curiosity and a specific appointment time. Do not dump links, pressure people or promise income. Log every outcome and next action so no conversation is lost.
+
+Present and follow up: use Problem -> Product -> Plan -> Proof -> Next Step. Ask what is behind an objection before answering, deliver the value you promised, and secure either a clear decision or a dated next step.
+
+Onboard your first recruit: in the first 48 hours, welcome them, confirm login, start IPO, explain the 50-name list and book training. In the first 14 days, co-present, review the CRM together and check in daily.
+
+Duplication comes from the same invitation framework, CRM habits, training and weekly rhythm, not secret methods. Complete all five QSG lessons and pass each quiz to fulfil a core Builder requirement alongside IPO and one personal recruit. Consent, honesty, zero spam, zero pressure and zero income guarantees are the professional standard.`,
+        takeaways: [
+          'Your cockpit is profile, public page, CRM, 50-name list and calendar.',
+          'Invite with context, curiosity and a specific appointment time; never dump links or promise income.',
+          'Present Problem -> Product -> Plan -> Proof -> Next Step.',
+          'Follow up with the value you promised and secure a decision or a dated next step.',
+          'Onboard a recruit in the first 48 hours, then co-present and review the CRM for 14 days.',
+          'Duplication comes from a simple, visible system, not secret methods.',
+          'Consent, honesty, zero spam and zero income guarantees are non-negotiable.',
+        ],
+        transcript:
+          'Video summary (not verbatim) - The official MarketSpase QSG orientation covers the bridge from IPO to daily action: the business cockpit, professional invitation, presentation and follow-up, onboarding the first recruit, duplication, the QSG rank milestone and the professional standard of consent, honesty and zero income guarantees. Watch the full guide, then use the four deep-dive lessons to practise each part.',
+        quiz: [
+          {
+            q: 'What should you complete before you start inviting prospects?',
+            options: ['The business cockpit: profile, public page, CRM and 50-name list', 'A paid advertising account', 'A team of ten recruits'],
+            answer: 0,
+          },
+          {
+            q: 'Which invitation is strongest?',
+            options: ['A long message with every link', 'Context, curiosity and a specific appointment time', 'An income promise with urgency'],
+            answer: 1,
+          },
+          {
+            q: 'Which presentation flow does QSG teach?',
+            options: ['Problem -> Product -> Plan -> Proof -> Next Step', 'Price -> Pressure -> Close', 'Product -> Profit -> Recruit'],
+            answer: 0,
+          },
+          {
+            q: 'What should you do in the first 48 hours after a recruit joins?',
+            options: ['Leave them to explore alone', 'Welcome them, confirm login, start IPO, explain the 50-name list and book training', 'Ask them to recruit five people immediately'],
+            answer: 1,
+          },
+          {
+            q: 'What makes duplication work?',
+            options: ['Secret methods only you know', 'A simple visible system new recruits can copy', 'Waiting until someone is perfect'],
+            answer: 1,
+          },
+        ],
+      },
       {
         title: 'Set up your business cockpit',
         summary: 'Your profile, landing page, CRM and 50-name list — the working tools for week one. Video: Eric Worre.',

@@ -5,7 +5,7 @@ This folder preserves the exact **Initial Planning Orientation (IPO)**, **Quick 
 ## Files
 
 - `ipo-course.snapshot.json` — exact IPO course and five lessons.
-- `remaining-courses.snapshot.json` — exact QSG, SMO and Leadership courses with ten lessons.
+- `remaining-courses.snapshot.json` — exact QSG, SMO and Leadership courses with eleven lessons.
 - Matching `.sha256` files — integrity checks.
 - `README.md` — this document.
 
@@ -27,7 +27,7 @@ This folder preserves the exact **Initial Planning Orientation (IPO)**, **Quick 
 
 ### QSG, SMO and Leadership
 
-- Three published courses, ten published lessons and **46 quiz questions** in total.
+- Three published courses, eleven published lessons and **51 quiz questions** in total.
 - Original course and lesson IDs.
 - All notes, takeaways, transcripts, YouTube IDs, thumbnails and durations.
 - All quiz options and correct-answer indexes.
