@@ -198,11 +198,66 @@ Duplication happens when your recruit can copy what they see. Use the same invit
     title: 'Standard Method of Operation (SMO)',
     tagline: 'The weekly operating system that makes success repeatable.',
     description:
-      'SMO turns activity into a predictable business. You will build a non-negotiable week, protect qualification and compliance, and lead the standard so your team can copy it. Complete all three lessons and pass each quiz. Your SMO rank training is recorded automatically.',
+      'SMO turns activity into a predictable business. Start with the official orientation video, then build a non-negotiable week, protect qualification and compliance, and lead the standard so your team can copy it. Complete all four lessons and pass each quiz. Your SMO rank training is recorded automatically.',
     milestone: 'smo',
     sortOrder: 2,
-    coverUrl: 'https://i.ytimg.com/vi/6NJsfRltlKs/hqdefault.jpg',
+    coverUrl: 'https://i.ytimg.com/vi/U3r0VJNPOAo/hqdefault.jpg',
     lessons: [
+      {
+        title: 'Start here: the official SMO orientation',
+        summary: 'The complete MarketSpase SMO orientation: the weekly scorecard, calendar blocks, CRM discipline, compliance and leading by the standard. Video: MarketSpase.',
+        youtubeId: 'U3r0VJNPOAo',
+        durationSec: 680,
+        body: `This is the official MarketSpase Standard Method of Operation. Watch it after IPO and QSG. It installs the predictable weekly rhythm that makes results easier to sustain, measure and duplicate.
+
+Build a non-negotiable week. Track a small scorecard of leading indicators: new conversations, invitations, presentations, follow-ups completed, customer orders, team training attended and personal learning completed. Protect realistic calendar blocks for conversations, follow-ups, learning and team training. A consistent two-hour block beats an imaginary eight-hour day.
+
+Use the CRM in real time. Every conversation gets a clear next action and date as it happens, not at the end of the week. On review day, ask what created movement, what stalled and what you will repeat, then write next week's commitments before the week starts.
+
+Protect qualification and maintenance. Keep the account qualified, know the difference between pending and released ledger entries, keep order references and resolve issues with support instead of guessing.
+
+Compliance is part of every conversation: no income guarantees, rank promises, invented earnings, false urgency or unapproved medical claims. Use approved product information, disclose your material connection and respect consent and privacy.
+
+Lead by the standard. Share your scorecard and calendar, run focused team training with one clear assignment, coach with numbers and questions, and document the system so the team can thrive even when you are absent. A simple, repeatable weekly method beats occasional heroic pushes.`,
+        takeaways: [
+          'A non-negotiable week is built from a small scorecard of leading indicators.',
+          'Protect realistic calendar blocks for conversations, follow-ups, learning and team training.',
+          'Update the CRM in real time with a next action and date.',
+          'Review what moved, what stalled and what to repeat before the next week.',
+          'Keep qualification current and review pending vs released ledger entries.',
+          'Compliance means no income guarantees, false urgency or unapproved claims.',
+          'Leaders model SMO visibly and document it so the team can duplicate it.',
+        ],
+        transcript:
+          'Video summary (not verbatim) - The official MarketSpase SMO orientation covers the weekly operating system: the non-negotiable week and scorecard, calendar blocks, real-time CRM discipline, weekly review, qualification, maintenance, compliance, leading by the standard and why boring systems duplicate best. Watch the full guide, then use the three deep-dive lessons to put the weekly rhythm into practice.',
+        quiz: [
+          {
+            q: 'Which is a leading indicator?',
+            options: ['Invitations and presentations completed', 'A future rank', 'A promised income'],
+            answer: 0,
+          },
+          {
+            q: 'When should the CRM be updated?',
+            options: ['In real time as conversations happen', 'Only at the end of the quarter', 'After a sale only'],
+            answer: 0,
+          },
+          {
+            q: 'What should a weekly review identify?',
+            options: ['What moved, what stalled and what to repeat', 'Who to blame', 'Only the next rank'],
+            answer: 0,
+          },
+          {
+            q: 'Which statement is compliance-safe?',
+            options: ['Results depend on your work and the plan', 'Everyone who joins gets rich', 'You will definitely earn this much'],
+            answer: 0,
+          },
+          {
+            q: 'How should a leader introduce SMO?',
+            options: ['By running it visibly first', 'By hiding their scorecard', 'By changing the method weekly'],
+            answer: 0,
+          },
+        ],
+      },
       {
         title: 'The non-negotiable week',
         summary: 'A weekly scorecard, calendar blocks and the activity that actually moves the business. Video: Frazer Brookes.',
