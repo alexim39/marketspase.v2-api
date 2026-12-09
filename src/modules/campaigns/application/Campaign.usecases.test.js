@@ -1,7 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ConflictException } from '../../../shared/domain/AppError.js';
-import { AllocatePartnersUseCase, CreateGrowthCampaignUseCase, OverrideAllocationUseCase } from './Campaign.usecases.js';
+import {
+  AllocatePartnersUseCase,
+  AutoActivatePendingCampaignsUseCase,
+  CreateGrowthCampaignUseCase,
+  OverrideAllocationUseCase,
+} from './Campaign.usecases.js';
 
 const now = new Date('2026-11-03T12:00:00Z');
 const enteredAt = new Date('2026-10-19T12:00:00Z');
@@ -215,5 +220,82 @@ describe('CreateGrowthCampaignUseCase', () => {
     const result = await useCase.execute('owner-1', input);
 
     assert.equal(result.status, 'Active');
+  });
+});
+
+describe('AutoActivatePendingCampaignsUseCase', () => {
+  it('activates due pending campaigns, emits and audits the system decision', async () => {
+    let listArgs = null;
+    const events = [];
+    const audits = [];
+    const useCase = new AutoActivatePendingCampaignsUseCase({
+      repo: {
+        listPendingOlderThan: async (args) => {
+          listArgs = args;
+          return [{ _id: 'campaign-1', name: 'Legacy campaign', ownerId: 'owner-1' }];
+        },
+        activatePendingCampaign: async ({ campaignId, note }) => {
+          assert.equal(campaignId, 'campaign-1');
+          assert.equal(note, 'Auto-activated after 6 hours pending review');
+          return {
+            campaign: { id: campaignId, name: 'Legacy campaign', owner: { id: 'owner-1' } },
+            reason: null,
+          };
+        },
+      },
+      events: { emit: async (name, payload) => events.push({ name, payload }) },
+      audit: async (entry) => audits.push(entry),
+    });
+
+    const result = await useCase.execute({ hours: 6, limit: 25, now });
+
+    assert.equal(result.scanned, 1);
+    assert.equal(result.activated.length, 1);
+    assert.equal(result.skipped.length, 0);
+    assert.equal(listArgs.limit, 25);
+    assert.equal(events[0].name, 'campaign.activated');
+    assert.equal(events[0].payload.activatedBy, 'system:auto-timeout');
+    assert.equal(audits[0].action, 'campaign.auto-activate');
+    assert.equal(audits[0].detail.hours, 6);
+  });
+
+  it('leaves ineligible campaigns Pending and reports the reason', async () => {
+    let emitted = 0;
+    const useCase = new AutoActivatePendingCampaignsUseCase({
+      repo: {
+        listPendingOlderThan: async () => [{ _id: 'campaign-2', name: 'Expired campaign' }],
+        activatePendingCampaign: async () => ({ campaign: null, reason: 'flight-ended' }),
+      },
+      events: { emit: async () => { emitted += 1; } },
+    });
+
+    const result = await useCase.execute({ hours: 6, now });
+
+    assert.equal(result.activated.length, 0);
+    assert.equal(result.skipped[0].reason, 'flight-ended');
+    assert.equal(emitted, 0);
+  });
+
+  it('continues the sweep when one campaign activation throws', async () => {
+    const useCase = new AutoActivatePendingCampaignsUseCase({
+      repo: {
+        listPendingOlderThan: async () => [
+          { _id: 'campaign-1', name: 'Broken campaign' },
+          { _id: 'campaign-2', name: 'Healthy campaign' },
+        ],
+        activatePendingCampaign: async ({ campaignId }) => {
+          if (campaignId === 'campaign-1') throw new Error('database hiccup');
+          return { campaign: { id: campaignId, name: 'Healthy campaign', owner: { id: 'owner-2' } } };
+        },
+      },
+      events: { emit: async () => undefined },
+    });
+
+    const result = await useCase.execute({ hours: 6, now });
+
+    assert.equal(result.activated.length, 1);
+    assert.equal(result.activated[0].id, 'campaign-2');
+    assert.equal(result.skipped[0].campaignId, 'campaign-1');
+    assert.equal(result.skipped[0].reason, 'database hiccup');
   });
 });

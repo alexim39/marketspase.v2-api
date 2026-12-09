@@ -368,6 +368,20 @@ export class MongoCampaignRepository {
     };
   }
 
+  async listPendingOlderThan({ cutoff, limit = 50 } = {}) {
+    if (!(cutoff instanceof Date) || Number.isNaN(cutoff.getTime())) {
+      throw new ValidationException('Invalid pending cutoff');
+    }
+    const size = Math.min(Math.max(Number(limit) || 50, 1), 100);
+    return GrowthCampaignModel.find({
+      status: 'Pending',
+      createdAt: { $lte: cutoff },
+    })
+      .sort({ createdAt: 1 })
+      .limit(size)
+      .lean();
+  }
+
   async attribution(limit = 100, now = new Date()) {
     const size = Math.min(Math.max(Number(limit) || 100, 1), 200);
     const sevenDaysAgo = new Date(now.getTime() - (7 * DAY_MS));
@@ -574,6 +588,40 @@ export class MongoCampaignRepository {
     ).lean();
     if (!updated) throw new ConflictException('Campaign can no longer be activated');
     return adminCampaignDto(updated, owner);
+  }
+
+  /**
+   * Timeout activation for a Pending campaign. This is the same safety gate as
+   * the admin action, but it returns skip reasons instead of throwing so the
+   * scheduled sweep can continue and report what was left pending.
+   */
+  async activatePendingCampaign({ campaignId, note = null, now = new Date() }) {
+    const campaign = await this.findAdminCampaign(campaignId);
+    if (campaign.status !== 'Pending') return { campaign: null, reason: 'not-pending' };
+    if (campaign.flight?.endAt && new Date(campaign.flight.endAt) <= now) {
+      return { campaign: null, reason: 'flight-ended' };
+    }
+    const owner = await this.findPartner(campaign.ownerId);
+    if (!owner) return { campaign: null, reason: 'owner-missing' };
+    if (owner.suspendedAt) return { campaign: null, reason: 'owner-suspended' };
+    if (!isActivatedPartner(owner)) return { campaign: null, reason: 'owner-not-activated' };
+    if (!isKycVerified(owner)) return { campaign: null, reason: 'owner-kyc-not-verified' };
+
+    const update = {
+      status: 'Active',
+      activatedAt: now,
+      activatedBy: null,
+      pausedAt: null,
+    };
+    if (!campaign.adminNote && note) update.adminNote = note;
+
+    const updated = await GrowthCampaignModel.findOneAndUpdate(
+      { _id: campaignId, status: 'Pending' },
+      { $set: update },
+      { new: true },
+    ).lean();
+    if (!updated) return { campaign: null, reason: 'state-changed' };
+    return { campaign: adminCampaignDto(updated, owner), reason: null };
   }
 
   async pauseCampaign({ campaignId, actorId, ownerId = null, now = new Date() }) {

@@ -31,10 +31,20 @@ export const env = {
    * funding clears unless CAMPAIGN_AUTO_ACTIVATE is explicitly disabled.
    */
   get campaigns() {
+    const pendingHours = Number(process.env.CAMPAIGN_PENDING_AUTO_ACTIVATE_HOURS ?? 6);
     return {
       autoActivate: !['false', '0', 'no'].includes(
         String(process.env.CAMPAIGN_AUTO_ACTIVATE ?? 'true').toLowerCase(),
       ),
+      // Safety net for legacy/manual-review campaigns: never leave a valid
+      // funded campaign Pending indefinitely. The normal activation guards
+      // still apply, and the sweep is idempotent.
+      pendingAutoActivate: !['false', '0', 'no'].includes(
+        String(process.env.CAMPAIGN_PENDING_AUTO_ACTIVATE ?? 'true').toLowerCase(),
+      ),
+      pendingAutoActivateHours: Number.isFinite(pendingHours) && pendingHours > 0
+        ? pendingHours
+        : 6,
     };
   },
   /**

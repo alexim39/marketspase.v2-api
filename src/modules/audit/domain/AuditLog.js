@@ -41,6 +41,7 @@ export const AUDIT_ACTIONS = Object.freeze([
 'mentor-bonus.run',
 'mentor-bonus.auto_release',
   'campaign.decide',
+  'campaign.auto-activate',
   'campaign.allocate',
   'campaign.allocation.override',
   'campaign.allocation.reverse',

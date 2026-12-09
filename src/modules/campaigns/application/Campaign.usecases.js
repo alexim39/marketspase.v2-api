@@ -132,6 +132,78 @@ export class ActivateGrowthCampaignUseCase {
   }
 }
 
+/**
+ * Safety net for funded campaigns that never received an admin decision.
+ * The repository still enforces flight and owner eligibility, so an invalid
+ * campaign is reported as skipped rather than activated.
+ */
+export class AutoActivatePendingCampaignsUseCase {
+  constructor({ repo, events = domainEvents, audit = null }) {
+    this.repo = repo;
+    this.events = events;
+    this.audit = audit;
+  }
+
+  async execute({ hours = 6, limit = 50, now = new Date() } = {}) {
+    const waitHours = Math.max(1, Number(hours) || 6);
+    const cutoff = new Date(now.getTime() - (waitHours * 60 * 60 * 1000));
+    const pending = await this.repo.listPendingOlderThan({ cutoff, limit });
+    const activated = [];
+    const skipped = [];
+
+    for (const row of pending) {
+      const campaignId = String(row._id ?? row.id);
+      try {
+        const result = await this.repo.activatePendingCampaign({
+          campaignId,
+          now,
+          note: `Auto-activated after ${waitHours} hour${waitHours === 1 ? '' : 's'} pending review`,
+        });
+        if (!result?.campaign) {
+          skipped.push({
+            campaignId,
+            name: row.name ?? '',
+            reason: result?.reason ?? 'not-activated',
+          });
+          continue;
+        }
+
+        activated.push(result.campaign);
+        await this.events.emit('campaign.activated', {
+          campaignId: result.campaign.id,
+          ownerId: result.campaign.owner?.id ?? String(row.ownerId ?? ''),
+          activatedBy: 'system:auto-timeout',
+        }).catch(() => null);
+
+        if (this.audit) {
+          await this.audit({
+            actorId: 'system:campaign-timeout',
+            actorLabel: 'Automatic campaign activation',
+            action: 'campaign.auto-activate',
+            targetType: 'campaign',
+            targetId: result.campaign.id,
+            detail: {
+              reason: 'pending-timeout',
+              hours: waitHours,
+              name: result.campaign.name,
+              ownerId: result.campaign.owner?.id ?? null,
+            },
+          }).catch(() => null);
+        }
+      } catch (error) {
+        // One unexpected campaign failure must not block the rest of the sweep.
+        skipped.push({
+          campaignId,
+          name: row.name ?? '',
+          reason: error?.message ?? String(error),
+        });
+      }
+    }
+
+    return { scanned: pending.length, activated, skipped };
+  }
+}
+
 export class RejectGrowthCampaignUseCase {
   constructor({ repo, events = domainEvents }) {
     this.repo = repo;

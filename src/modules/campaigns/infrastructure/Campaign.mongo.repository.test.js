@@ -31,6 +31,34 @@ const eligibleOwner = {
   suspendedAt: null,
 };
 
+const pendingCampaign = (overrides = {}) => ({
+  _id: campaignId,
+  ownerId,
+  name: 'Company Account Initial Campaign',
+  category: 'Network marketing',
+  brief: '',
+  status: 'Pending',
+  budget: { total: 11000, spent: 0, refunded: 0, bonus: 0, bonusRemaining: 0 },
+  flight: { startAt: new Date('2026-11-01T00:00:00Z'), endAt: null },
+  capacity: { total: 20, allocated: 0, maxPerWeek: 3 },
+  targetAudience: { states: [], ageRange: 'All', gender: 'All' },
+  supportQuality: 60,
+  trackingCode: 'gc_test',
+  fundingReference: 'GCF-TEST',
+  adminNote: null,
+  activatedAt: null,
+  activatedBy: null,
+  pausedAt: null,
+  endedAt: null,
+  endedBy: null,
+  refundedAt: null,
+  refundReason: null,
+  lastAllocatedAt: null,
+  createdAt: new Date('2026-11-01T00:00:00Z'),
+  updatedAt: new Date('2026-11-01T00:00:00Z'),
+  ...overrides,
+});
+
 const restore = [];
 const patch = (target, key, value) => {
   restore.push([target, key, target[key]]);
@@ -119,6 +147,45 @@ describe('MongoCampaignRepository campaign activation', () => {
       }),
       (error) => error.statusCode === 400 && /End date must be in the future/.test(error.message),
     );
+  });
+
+  it('auto-activates a valid pending campaign after the review window', async () => {
+    patch(GrowthCampaignModel, 'findById', () => ({ lean: async () => pendingCampaign() }));
+    let update = null;
+    patch(GrowthCampaignModel, 'findOneAndUpdate', (_filter, patchValue) => {
+      update = patchValue;
+      return { lean: async () => ({ ...pendingCampaign(), ...patchValue.$set }) };
+    });
+    const repo = new MongoCampaignRepository();
+    repo.findPartner = async () => eligibleOwner;
+
+    const result = await repo.activatePendingCampaign({
+      campaignId,
+      now,
+      note: 'Auto-activated after 6 hours pending review',
+    });
+
+    assert.equal(result.campaign.status, 'Active');
+    assert.equal(result.campaign.activatedAt.toISOString(), now.toISOString());
+    assert.equal(update.$set.activatedBy, null);
+    assert.equal(update.$set.adminNote, 'Auto-activated after 6 hours pending review');
+  });
+
+  it('leaves a pending campaign untouched when the owner is not eligible', async () => {
+    patch(GrowthCampaignModel, 'findById', () => ({ lean: async () => pendingCampaign() }));
+    let wrote = false;
+    patch(GrowthCampaignModel, 'findOneAndUpdate', () => {
+      wrote = true;
+      return { lean: async () => null };
+    });
+    const repo = new MongoCampaignRepository();
+    repo.findPartner = async () => ({ ...eligibleOwner, kycStatus: 'pending' });
+
+    const result = await repo.activatePendingCampaign({ campaignId, now });
+
+    assert.equal(result.campaign, null);
+    assert.equal(result.reason, 'owner-kyc-not-verified');
+    assert.equal(wrote, false);
   });
 
   it('builds campaign analytics with a zero-filled daily series', async () => {
