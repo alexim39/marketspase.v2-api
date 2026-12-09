@@ -30,6 +30,7 @@ export const EXPECTED_EVERY_MIN = {
   'mentor-handoff-reminders': 90,
   'compensation-reconcile': 90,
   'payout-reconcile': 45,
+  'deposit-reconcile': 26,
   'store-order-expiry': 30,
   'store-escrow-release': 60,
   'outbox-delivery': 5,

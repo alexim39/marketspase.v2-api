@@ -25,6 +25,7 @@ export const AUDIT_ACTIONS = Object.freeze([
 'wallet.credit',
 'wallet.deposit.init',
 'wallet.deposit.credit',
+'wallet.deposit.review',
 'deposit.manual.approve',
 'deposit.manual.reject',
 'wallet.withdraw.request',

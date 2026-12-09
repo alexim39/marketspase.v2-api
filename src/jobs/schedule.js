@@ -21,6 +21,7 @@ import { runMentorBonusDueJob } from './mentor-bonus-due.js';
 import { runMentorHandoffRemindersJob } from './mentor-handoff-reminders.js';
 import { runCompensationReconcileJob } from './compensation-reconcile.js';
 import { runPayoutReconcileJob } from './payout-reconcile.js';
+import { runDepositReconcileJob } from './deposit-reconcile.js';
 import { runStoreOrderExpiryJob, runStoreEscrowReleaseJob, runStoreAutoDeliverJob } from './store-orders.js';
 import { runOutboxDueJob } from './outbox-delivery.js';
 import { runSmsCampaignDueJob } from '../modules/sms/application/Sms.worker.js';
@@ -103,6 +104,7 @@ export function scheduleJobs() {
   cron.schedule('25 * * * *', run('mentor-handoff-reminders', () => withJobHealth(JobRunModel, 'mentor-handoff-reminders', () => runMentorHandoffRemindersJob())));
   cron.schedule('45 * * * *', run('compensation-reconcile', () => withJobHealth(JobRunModel, 'compensation-reconcile', () => runCompensationReconcileJob())));
   cron.schedule('*/10 * * * *', run('payout-reconcile', () => withJobHealth(JobRunModel, 'payout-reconcile', () => runPayoutReconcileJob())));
+  cron.schedule('*/10 * * * *', run('deposit-reconcile', () => withJobHealth(JobRunModel, 'deposit-reconcile', () => runDepositReconcileJob())));
   cron.schedule('*/5 * * * *', run('store-order-expiry', () => withJobHealth(JobRunModel, 'store-order-expiry', () => runStoreOrderExpiryJob())));
   cron.schedule('*/15 * * * *', run('store-escrow-release', () => withJobHealth(JobRunModel, 'store-escrow-release', () => runStoreEscrowReleaseJob())));
   cron.schedule('*/30 * * * *', run('store-auto-deliver', () => withJobHealth(JobRunModel, 'store-auto-deliver', () => runStoreAutoDeliverJob())));
@@ -111,7 +113,7 @@ export function scheduleJobs() {
   cron.schedule('15 4 1 * *', run('progression-demotion', () => withJobHealth(JobRunModel, 'progression-demotion', () => runProgressionDemotionJob()), 30 * 60 * 1000));
   cron.schedule('*/5 * * * *', run('weekly-video-due', () => withJobHealth(JobRunModel, 'weekly-video-due', () => runWeeklyVideoDueJob()), 10 * 60 * 1000));
   cron.schedule('10 * * * *', run('weekly-video-reminder', () => withJobHealth(JobRunModel, 'weekly-video-reminder', () => runWeeklyVideoReminderJob()), 30 * 60 * 1000));
-  console.log('[jobs] scheduled with distributed leases: nightly team snapshots at 02:00, daily brief at 06:30, weekly review Mondays at 07:00, birthdays at 08:00, dormant nudge at 09:00, digests at 19:00, broadcasts due every minute, SMS campaigns due every minute, growth campaign pending auto-activation and partner allocation every 15 minutes, self-erasure sweep at 03:30, rank group reconciliation at 02:45, mentor bonus hourly at :15, mentor handoff reminders hourly at :25, compensation reconcile hourly at :45, payout reconcile every 10 minutes, store order expiry every 5 minutes, store escrow release every 15 minutes, weekly video due every 5 minutes, weekly video reminders hourly at :10, outbox delivery every 20 seconds');
+  console.log('[jobs] scheduled with distributed leases: nightly team snapshots at 02:00, daily brief at 06:30, weekly review Mondays at 07:00, birthdays at 08:00, dormant nudge at 09:00, digests at 19:00, broadcasts due every minute, SMS campaigns due every minute, growth campaign pending auto-activation and partner allocation every 15 minutes, self-erasure sweep at 03:30, rank group reconciliation at 02:45, mentor bonus hourly at :15, mentor handoff reminders hourly at :25, compensation reconcile hourly at :45, payout reconcile every 10 minutes, deposit reconcile every 10 minutes, store order expiry every 5 minutes, store escrow release every 15 minutes, weekly video due every 5 minutes, weekly video reminders hourly at :10, outbox delivery every 20 seconds');
 }
 
 export { runBirthdayJob } from './birthday.js';
@@ -127,6 +129,7 @@ export { runMentorBonusDueJob } from './mentor-bonus-due.js';
 export { runMentorHandoffRemindersJob } from './mentor-handoff-reminders.js';
 export { runCompensationReconcileJob } from './compensation-reconcile.js';
 export { runPayoutReconcileJob } from './payout-reconcile.js';
+export { runDepositReconcileJob } from './deposit-reconcile.js';
 export { runStoreOrderExpiryJob, runStoreEscrowReleaseJob, runStoreAutoDeliverJob } from './store-orders.js';
 export { runOutboxDueJob } from './outbox-delivery.js';
 export { runSmsCampaignDueJob } from '../modules/sms/application/Sms.worker.js';

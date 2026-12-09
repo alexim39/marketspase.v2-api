@@ -9,14 +9,21 @@ import {
   wasProviderEventProcessed,
 } from '../infrastructure/ProviderEvent.mongo.model.js';
 
-const TERMINAL_FAILURE = new Set(['failed', 'abandoned', 'reversed']);
+const TERMINAL_FAILURE = new Set(['failed', 'reversed']);
+// Paystack marks an expired bank-transfer checkout `abandoned`, but a
+// transfer initiated before expiry can still settle afterwards. Keep the
+// intent open for a full day before closing it; the webhook can still credit
+// a genuinely late success in that window.
+const ABANDONED_GRACE_MS = 24 * 60 * 60 * 1000;
 
 /** Atomically claim a Paystack charge and credit the wallet exactly once. */
 export const creditPaystackIntent = async ({ deposits, intent, payload, notifier = null }) => {
   const claimed = await runInTransaction(async (session) => {
     const opt = session ? { session } : {};
+    // Only open intents can be claimed. A closed (`failed`) intent must never
+    // be revived automatically: a late success is an anomaly for review.
     const doc = await deposits.findOneAndUpdate(
-      { _id: intent._id, status: { $ne: 'success' } },
+      { _id: intent._id, status: { $in: ['created', 'pending'] } },
       { $set: { status: 'success', creditedAt: new Date(), lastCallback: payload } },
       { new: false, ...opt },
     ).lean();
@@ -37,13 +44,36 @@ export const creditPaystackIntent = async ({ deposits, intent, payload, notifier
   if (notifier && claimed) {
     await notifier(claimed.doc.partnerId, claimed.doc.amountNgn, claimed.doc.reference).catch(() => null);
   }
+  if (!claimed) {
+    const current = await deposits.findById(intent._id).lean().catch(() => null);
+    if (current?.status === 'success') {
+      return {
+        status: 'success',
+        deduped: true,
+        reference: intent.reference,
+        amountNgn: current.amountNgn ?? intent.amountNgn ?? null,
+        balance: null,
+        partnerId: current.partnerId ?? null,
+      };
+    }
+    return {
+      status: 'review',
+      deduped: false,
+      reviewRequired: true,
+      reason: current?.status ? `closed-${current.status}` : 'missing-intent',
+      reference: intent.reference,
+      amountNgn: current?.amountNgn ?? intent.amountNgn ?? null,
+      balance: null,
+      partnerId: current?.partnerId ?? null,
+    };
+  }
   return {
     status: 'success',
-    deduped: !claimed,
+    deduped: false,
     reference: intent.reference,
-    amountNgn: claimed?.doc?.amountNgn ?? intent.amountNgn ?? null,
-    balance: claimed?.credit?.balance ?? null,
-    partnerId: claimed?.doc?.partnerId ?? null,
+    amountNgn: claimed.doc.amountNgn ?? intent.amountNgn ?? null,
+    balance: claimed.credit?.balance ?? null,
+    partnerId: claimed.doc.partnerId ?? null,
   };
 };
 
@@ -248,33 +278,57 @@ export class PaystackDepositStatusUseCase {
       }
     }
 
-    if (live && String(live.status ?? '').toLowerCase() === 'success') {
+    const liveStatus = String(live?.status ?? '').toLowerCase();
+
+    if (live && liveStatus === 'success') {
       if (Number(live.amount) !== Number(intent.amountKobo) || String(live.currency ?? 'NGN').toUpperCase() !== 'NGN') {
         throw new ConflictException('Paystack amount or currency does not match this deposit');
       }
-      await creditPaystackIntent({
+      const credited = await creditPaystackIntent({
         deposits: this.deposits,
         intent,
         payload: { event: 'charge.success', data: live },
         notifier: this.notifier,
       });
+      if (credited.status === 'review') {
+        // The charge succeeded at Paystack but this intent was already closed
+        // (for example, an expiry sweep). Never auto-credit a closed deposit:
+        // keep the status pending so it is visible for manual review.
+        return {
+          reference: intent.reference,
+          status: 'pending',
+          reviewRequired: true,
+          amountNgn: intent.amountNgn,
+          orderNo: intent.orderNo ?? null,
+          creditedAt: null,
+          liveStatus: 'SUCCESS',
+        };
+      }
       return {
         reference: intent.reference,
         status: 'success',
         amountNgn: intent.amountNgn,
         orderNo: intent.orderNo ?? null,
         creditedAt: intent.creditedAt ?? new Date().toISOString(),
-        liveStatus: String(live.status ?? 'success').toUpperCase(),
+        liveStatus: 'SUCCESS',
       };
     }
 
-    if (live && TERMINAL_FAILURE.has(String(live.status ?? '').toLowerCase())) {
-      await this.deposits.updateOne({ _id: intent._id }, { $set: { status: 'failed', lastCallback: { data: live } } }).catch(() => null);
+    const abandonedExpired = liveStatus === 'abandoned'
+      && intent.createdAt
+      && Date.now() - new Date(intent.createdAt).getTime() >= ABANDONED_GRACE_MS;
+    const closed = TERMINAL_FAILURE.has(liveStatus) || abandonedExpired;
+
+    if (live && closed) {
+      await this.deposits.updateOne(
+        { _id: intent._id, status: { $in: ['created', 'pending'] } },
+        { $set: { status: 'failed', lastCallback: { data: live } } },
+      ).catch(() => null);
     }
 
     return {
       reference: intent.reference,
-      status: live && TERMINAL_FAILURE.has(String(live.status ?? '').toLowerCase()) ? 'failed' : intent.status,
+      status: closed ? 'failed' : intent.status,
       amountNgn: intent.amountNgn,
       orderNo: intent.orderNo ?? null,
       creditedAt: intent.creditedAt ?? null,

@@ -154,6 +154,23 @@ describe('HandleDepositCallbackUseCase', () => {
       assert.equal(err.code, 'UNKNOWN_REFERENCE');
     }
   });
+
+  it('sends a late success on a closed intent to review without crediting', async () => {
+    const deposits = {
+      findOne: () => ({
+        lean: async () => ({
+          _id: 'd1', reference: 'DPX', partnerId: 'p1', amountNgn: 2500, status: 'failed',
+        }),
+      }),
+      findByIdAndUpdate: () => ({ lean: async () => null }),
+      findById: () => ({ lean: async () => ({ _id: 'd1', reference: 'DPX', status: 'failed', amountNgn: 2500 }) }),
+    };
+    const uc = new HandleDepositCallbackUseCase({ deposits, opay: fakeOpay(), privateKey: PRIVATE_KEY });
+    const out = await uc.execute(signed(okPayload()));
+    assert.equal(out.status, 'review');
+    assert.equal(out.reviewRequired, true);
+    assert.equal(out.reason, 'closed-failed');
+  });
 });
 
 describe('DepositStatusUseCase', () => {

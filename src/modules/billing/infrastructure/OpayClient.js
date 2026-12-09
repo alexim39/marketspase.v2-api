@@ -13,6 +13,32 @@ import axios from 'axios';
 export const OPAY_TEST_BASE = 'https://testapi.opaycheckout.com';
 export const OPAY_LIVE_BASE = 'https://liveapi.opaycheckout.com';
 
+/**
+ * Mode-aware Opay config: OPAY_MODE=live selects LIVE_* keys, default test.
+ * Legacy single OPAY_PUBLIC_KEY / OPAY_PRIVATE_KEY / OPAY_BASE_URL stay as a
+ * fallback so older envs keep working. Pure - unit-tested, no I/O.
+ */
+export const resolveOpayConfig = (env = process.env) => {
+  const live = String(env.OPAY_MODE ?? 'test').toLowerCase() === 'live';
+  const conf = live
+    ? {
+        baseUrl: env.OPAY_LIVE_BASE || OPAY_LIVE_BASE,
+        publicKey: env.OPAY_LIVE_PUBLIC_KEY || '',
+        privateKey: env.OPAY_LIVE_PRIVATE_KEY || '',
+      }
+    : {
+        baseUrl: env.OPAY_TEST_BASE || OPAY_TEST_BASE,
+        publicKey: env.OPAY_TEST_PUBLIC_KEY || '',
+        privateKey: env.OPAY_TEST_PRIVATE_KEY || '',
+      };
+  if (!conf.publicKey) conf.publicKey = env.OPAY_PUBLIC_KEY || '';
+  if (!conf.privateKey) conf.privateKey = env.OPAY_PRIVATE_KEY || '';
+  if (env.OPAY_BASE_URL) conf.baseUrl = env.OPAY_BASE_URL;
+  conf.merchantId = env.OPAY_MERCHANT_ID || '';
+  conf.mode = live ? 'live' : 'test';
+  return conf;
+};
+
 export const hmacSha512Hex = (body, secret) =>
   crypto.createHmac('sha512', String(secret)).update(String(body), 'utf8').digest('hex');
 

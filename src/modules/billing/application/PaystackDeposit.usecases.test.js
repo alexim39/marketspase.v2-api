@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
-  InitPaystackDepositUseCase, HandlePaystackWebhookUseCase, creditPaystackIntent,
+  InitPaystackDepositUseCase, HandlePaystackWebhookUseCase, PaystackDepositStatusUseCase,
+  creditPaystackIntent,
 } from './PaystackDeposit.usecases.js';
 import { HandlePaystackTransferUseCase } from './PaystackPayout.usecases.js';
 import { CreateWithdrawalUseCase } from './Withdrawal.usecases.js';
@@ -79,12 +80,28 @@ test('HandlePaystackWebhookUseCase hands unknown references to the store handler
 });
 
 test('creditPaystackIntent treats an already-credited intent as a no-op', async () => {
-  const deposits = { findOneAndUpdate: () => ({ lean: async () => null }) };
+  const deposits = {
+    findOneAndUpdate: () => ({ lean: async () => null }),
+    findById: () => ({ lean: async () => ({ _id: 'd1', reference: 'DP1', status: 'success', amountNgn: 2500 }) }),
+  };
   const out = await creditPaystackIntent({
     deposits, intent: { _id: 'd1', reference: 'DP1' }, payload: {},
   });
   assert.equal(out.status, 'success');
   assert.equal(out.deduped, true);
+});
+
+test('creditPaystackIntent sends a late success on a closed intent to review', async () => {
+  const deposits = {
+    findOneAndUpdate: () => ({ lean: async () => null }),
+    findById: () => ({ lean: async () => ({ _id: 'd1', reference: 'DP1', status: 'failed', amountNgn: 2500 }) }),
+  };
+  const out = await creditPaystackIntent({
+    deposits, intent: { _id: 'd1', reference: 'DP1' }, payload: {},
+  });
+  assert.equal(out.status, 'review');
+  assert.equal(out.reviewRequired, true);
+  assert.equal(out.reason, 'closed-failed');
 });
 
 test('creditPaystackIntent propagates DB failures so the provider retries', async () => {
@@ -95,6 +112,47 @@ test('creditPaystackIntent propagates DB failures so the provider retries', asyn
     creditPaystackIntent({ deposits, intent: { _id: 'd1', reference: 'DP1' }, payload: {} }),
     /db down/,
   );
+});
+
+test('PaystackDepositStatusUseCase keeps a fresh abandoned checkout pending', async () => {
+  const updates = [];
+  const row = {
+    _id: 'd1', reference: 'DP1', partnerId: 'p1', method: 'paystack', status: 'pending',
+    amountNgn: 2500, amountKobo: 250000, createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+  };
+  const deposits = {
+    findOne: () => ({ lean: async () => ({ ...row }) }),
+    updateOne: async (filter, update) => { updates.push({ filter, update }); return { modifiedCount: 1 }; },
+  };
+  const uc = new PaystackDepositStatusUseCase({
+    deposits,
+    paystack: { enabled: true, verify: async () => ({ status: 'abandoned', amount: 250000, currency: 'NGN' }) },
+  });
+
+  const out = await uc.execute({ partnerId: 'p1', reference: 'DP1' });
+  assert.equal(out.status, 'pending');
+  assert.equal(updates.length, 0);
+});
+
+test('PaystackDepositStatusUseCase closes an abandoned checkout after 24 hours', async () => {
+  const updates = [];
+  const row = {
+    _id: 'd1', reference: 'DP1', partnerId: 'p1', method: 'paystack', status: 'pending',
+    amountNgn: 2500, amountKobo: 250000, createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+  };
+  const deposits = {
+    findOne: () => ({ lean: async () => ({ ...row }) }),
+    updateOne: async (filter, update) => { updates.push({ filter, update }); return { modifiedCount: 1 }; },
+  };
+  const uc = new PaystackDepositStatusUseCase({
+    deposits,
+    paystack: { enabled: true, verify: async () => ({ status: 'abandoned', amount: 250000, currency: 'NGN' }) },
+  });
+
+  const out = await uc.execute({ partnerId: 'p1', reference: 'DP1' });
+  assert.equal(out.status, 'failed');
+  assert.equal(updates[0].filter.status.$in.includes('pending'), true);
+  assert.equal(updates[0].update.$set.status, 'failed');
 });
 
 test('CreateWithdrawalUseCase (manual mode) debits and stores the resolved name', async () => {

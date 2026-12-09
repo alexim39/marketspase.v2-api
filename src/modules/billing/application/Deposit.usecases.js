@@ -115,9 +115,10 @@ export class HandleDepositCallbackUseCase {
       && (!live || String(live.status ?? '').toUpperCase() === 'SUCCESS');
     if (!success) {
       const terminal = ['FAIL', 'CLOSE'].includes(String(live?.status ?? payload?.status ?? '').toUpperCase());
-      await this.deposits.updateOne({ _id: intent._id }, {
-        $set: { status: terminal ? 'failed' : intent.status, lastCallback: payload },
-      }).catch(() => null);
+      await this.deposits.updateOne(
+        { _id: intent._id, status: { $in: ['created', 'pending'] } },
+        { $set: { status: terminal ? 'failed' : intent.status, lastCallback: payload } },
+      ).catch(() => null);
       return { status: terminal ? 'failed' : intent.status, reference, verifiedLive: !!live };
     }
 
@@ -126,8 +127,9 @@ export class HandleDepositCallbackUseCase {
     // converge on `deduped: true` instead of double credit.
     const claimed = await runInTransaction(async (session) => {
       const opt = session ? { session } : {};
+      // Closed intents stay closed; a late success goes to manual review.
       const doc = await this.deposits.findOneAndUpdate(
-        { _id: intent._id, status: { $ne: 'success' } },
+        { _id: intent._id, status: { $in: ['created', 'pending'] } },
         { $set: { status: 'success', creditedAt: new Date(), lastCallback: payload } },
         { new: false, ...opt },
       ).lean().catch(() => null);
@@ -147,17 +149,36 @@ export class HandleDepositCallbackUseCase {
       }], opt);
       return { doc, balance: partnerAfter?.balance ?? null };
     }).catch(() => null);
-    const deduped = !claimed;
-
     if (this.notifier && claimed) {
       await this.notifier(claimed.doc.partnerId, claimed.doc.amountNgn, reference).catch(() => null);
     }
+    if (!claimed) {
+      const current = await this.deposits.findById(intent._id).lean().catch(() => null);
+      if (current?.status === 'success') {
+        return {
+          status: 'success',
+          deduped: true,
+          reference,
+          amountNgn: current.amountNgn ?? intent.amountNgn ?? null,
+          balance: null,
+        };
+      }
+      return {
+        status: 'review',
+        deduped: false,
+        reviewRequired: true,
+        reason: current?.status ? `closed-${current.status}` : 'missing-intent',
+        reference,
+        amountNgn: current?.amountNgn ?? intent.amountNgn ?? null,
+        balance: null,
+      };
+    }
     return {
       status: 'success',
-      deduped,
+      deduped: false,
       reference,
-      amountNgn: claimed?.doc?.amountNgn ?? intent.amountNgn ?? null,
-      balance: claimed?.balance ?? null,
+      amountNgn: claimed.doc.amountNgn ?? intent.amountNgn ?? null,
+      balance: claimed.balance ?? null,
     };
   }
 }

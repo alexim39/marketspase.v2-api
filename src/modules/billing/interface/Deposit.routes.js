@@ -14,16 +14,15 @@ import {
   LookupPartnerUseCase, MyManualClaimsUseCase,
   InitDepositUseCase, HandleDepositCallbackUseCase, DepositStatusUseCase,
 } from '../application/Deposit.usecases.js';
-import { OpayClient, OPAY_TEST_BASE, OPAY_LIVE_BASE } from '../infrastructure/OpayClient.js';
+import { OpayClient, resolveOpayConfig } from '../infrastructure/OpayClient.js';
 import { PaystackClient } from '../infrastructure/PaystackClient.js';
 import {
   InitPaystackDepositUseCase, HandlePaystackWebhookUseCase, PaystackDepositStatusUseCase,
 } from '../application/PaystackDeposit.usecases.js';
 import { HandlePaystackTransferUseCase } from '../application/PaystackPayout.usecases.js';
 import { notifyPayoutOutcome } from '../application/Payout.notifier.js';
+import { notifyDepositCredit, notifyDepositRejected } from '../application/Deposit.notifier.js';
 import { StoreOrderRepository } from '../../stores/infrastructure/StoreOrder.mongo.repository.js';
-import { NotifyUseCase } from '../../notifications/application/NotificationsCenter.usecases.js';
-import { MongoStoredNotificationStore } from '../../notifications/infrastructure/StoredNotifications.mongo.repository.js';
 import {
   ADMIN_CREDIT_MAX_NGN, DEPOSIT_MAX_NGN, DEPOSIT_MIN_NGN,
 } from '../domain/Deposit.js';
@@ -58,29 +57,8 @@ const StatusQuery = z.object({
   reference: z.string().trim().min(1).max(64),
 });
 
-/** Mode-aware Opay config: OPAY_MODE=live selects LIVE_* keys, default test.
- * Legacy single OPAY_PUBLIC_KEY / OPAY_PRIVATE_KEY / OPAY_BASE_URL kept as
- * fallback so older envs keep working. Pure — unit-tested, no I/O. */
-export const resolveOpayConfig = (env = process.env) => {
-  const live = String(env.OPAY_MODE ?? 'test').toLowerCase() === 'live';
-  const conf = live
-    ? {
-        baseUrl: env.OPAY_LIVE_BASE || OPAY_LIVE_BASE,
-        publicKey: env.OPAY_LIVE_PUBLIC_KEY || '',
-        privateKey: env.OPAY_LIVE_PRIVATE_KEY || '',
-      }
-    : {
-        baseUrl: env.OPAY_TEST_BASE || OPAY_TEST_BASE,
-        publicKey: env.OPAY_TEST_PUBLIC_KEY || '',
-        privateKey: env.OPAY_TEST_PRIVATE_KEY || '',
-      };
-  if (!conf.publicKey) conf.publicKey = env.OPAY_PUBLIC_KEY || '';
-  if (!conf.privateKey) conf.privateKey = env.OPAY_PRIVATE_KEY || '';
-  if (env.OPAY_BASE_URL) conf.baseUrl = env.OPAY_BASE_URL;
-  conf.merchantId = env.OPAY_MERCHANT_ID || '';
-  conf.mode = live ? 'live' : 'test';
-  return conf;
-};
+// Re-exported for callers/tests that used the route module as the config home.
+export { resolveOpayConfig };
 
 /** Manual wiring — explicit for onboarding; pass fakes in tests. */
 export const buildDepositRouter = (deps = {}) => {
@@ -88,32 +66,8 @@ export const buildDepositRouter = (deps = {}) => {
   const opay = deps.opay ?? new OpayClient(conf);
   const paystack = deps.paystack ?? new PaystackClient({ http: deps.http });
   const frontendBase = (process.env.FRONTEND_URL || process.env.APP_BASE_URL || 'https://marketspase.com').replace(/\/+$/, '');
-  const notifyStore = new MongoStoredNotificationStore();
-  const notify = new NotifyUseCase({ stored: notifyStore });
-  const notifyCredit = (label) => async (partnerId, amountNgn, reference) => {
-    await notify.execute({
-      recipientId: String(partnerId),
-      category: 'system',
-      priority: 'high',
-      title: `Wallet credited ₦${Number(amountNgn).toLocaleString()}`,
-      body: `Your ${label} (${reference}) is confirmed.`,
-      icon: 'account_balance_wallet',
-      link: '/dashboard/wallet/history',
-      key: `deposit:${reference}`,
-    });
-  };
-  const notifyReject = async (partnerId, amountNgn, reference, reason) => {
-    await notify.execute({
-      recipientId: String(partnerId),
-      category: 'system',
-      priority: 'high',
-      title: 'Deposit claim was not confirmed',
-      body: `Your ₦${Number(amountNgn).toLocaleString()} transfer claim (${reference}) was not confirmed: ${reason}. Contact support if this looks wrong.`,
-      icon: 'account_balance_wallet',
-      link: '/dashboard/wallet/deposit',
-      key: `deposit-reject:${reference}`,
-    });
-  };
+  const notifyCredit = notifyDepositCredit;
+  const notifyReject = notifyDepositRejected;
 
   const init = deps.init ?? new InitDepositUseCase({
     opay,
@@ -259,6 +213,12 @@ export const buildDepositRouter = (deps = {}) => {
   router.get('/deposit/status', requireAuth, validate({ query: StatusQuery }), asyncHandler(async (req, res) => {
     const q = req.validated?.query ?? req.query;
     const data = await status.execute({ partnerId: req.auth?.partnerId, reference: q.reference });
+    if (data?.reviewRequired) {
+      logger.warn('money_review', {
+        action: 'wallet.deposit.review', provider: 'paystack', reference: data.reference ?? null,
+        amountNgn: data.amountNgn ?? null, requestId: req.id,
+      });
+    }
     res.status(200).json({ message: 'Deposit status retrieved successfully', data, success: true });
   }));
 
@@ -281,6 +241,20 @@ export const buildDepositRouter = (deps = {}) => {
           action: 'wallet.deposit.credit', provider: 'opay', partnerId: data.partnerId ?? null,
           amountNgn: data.amountNgn ?? null, reference: data.reference ?? null,
           balanceAfter: data.balance ?? null, requestId: req.id,
+        });
+      }
+      if (data?.status === 'review') {
+        void recordAudit({
+          actorId: 'system:opay',
+          action: 'wallet.deposit.review',
+          targetType: 'deposit',
+          targetId: data.reference ?? null,
+          detail: { provider: 'opay', amountNgn: data.amountNgn ?? null, reason: data.reason ?? null, requestId: req.id },
+        });
+        logger.warn('money_review', {
+          action: 'wallet.deposit.review', provider: 'opay', partnerId: data.partnerId ?? null,
+          amountNgn: data.amountNgn ?? null, reference: data.reference ?? null,
+          reason: data.reason ?? null, requestId: req.id,
         });
       }
       res.status(200).json({ message: 'Callback handled', data, success: true });
@@ -316,6 +290,20 @@ export const buildDepositRouter = (deps = {}) => {
           action: 'wallet.deposit.credit', provider: 'paystack', partnerId: data.partnerId ?? null,
           amountNgn: data.amountNgn ?? null, reference: data.reference ?? null,
           balanceAfter: data.balance ?? null, requestId: req.id,
+        });
+      }
+      if (data?.status === 'review') {
+        void recordAudit({
+          actorId: 'system:paystack',
+          action: 'wallet.deposit.review',
+          targetType: 'deposit',
+          targetId: data.reference ?? null,
+          detail: { provider: 'paystack', amountNgn: data.amountNgn ?? null, reason: data.reason ?? null, requestId: req.id },
+        });
+        logger.warn('money_review', {
+          action: 'wallet.deposit.review', provider: 'paystack', partnerId: data.partnerId ?? null,
+          amountNgn: data.amountNgn ?? null, reference: data.reference ?? null,
+          reason: data.reason ?? null, requestId: req.id,
         });
       }
       res.status(200).json({ message: 'Webhook handled', data, success: true });
