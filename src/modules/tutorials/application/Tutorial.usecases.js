@@ -109,8 +109,8 @@ export class ListAdminTutorialsUseCase {
     this.tutorials = tutorials ?? TutorialModel;
   }
 
-  async execute({ limit = 100 } = {}) {
-    const lim = Math.min(Math.max(Number(limit) || 100, 1), 200);
+  async execute({ limit = 200 } = {}) {
+    const lim = Math.min(Math.max(Number(limit) || 200, 1), 200);
     const rows = await this.tutorials.find({}).sort({ area: 1, order: 1, createdAt: 1 }).limit(lim).lean();
     return { items: (rows ?? []).map(shaped), total: (rows ?? []).length };
   }
