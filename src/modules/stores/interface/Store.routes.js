@@ -29,6 +29,7 @@ import {
   StoreCustomerLeadOutreachSchema,
   StoreProductParamsSchema,
   StoreProductUpdateSchema,
+  StorePartnerListingSchema,
   StorePublicProductParamsSchema,
   StoreReturnCreateSchema,
   StoreReturnListQuerySchema,
@@ -274,6 +275,54 @@ export const buildStoreRouter = (deps = {}) => {
         detail: { status: data.status, retailPrice: data.retailPrice },
       });
       return sendSuccess(res, { message: 'Listing updated', data });
+    }),
+  );
+
+  router.post(
+    '/me/listings',
+    auth,
+    listingLimit,
+    listingHourLimit,
+    validate({ body: StorePartnerListingSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await repo.createPartnerListing(req.auth.partnerId, req.validated.body);
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.partner-listing.create',
+        targetType: 'store-product',
+        targetId: data.id,
+        detail: { productId: data.productId, retailPrice: data.retailPrice },
+      });
+      return sendSuccess(res, { message: 'Product added to your store', data });
+    }),
+  );
+
+  router.get('/supplier/orders', auth, asyncHandler(async (req, res) => {
+    const data = await orderRepo.listSupplierOrders(req.auth.partnerId, {
+      status: req.query.status,
+      limit: Math.min(Math.max(Number(req.query.limit) || 100, 1), 200),
+    });
+    return sendSuccess(res, { data });
+  }));
+
+  router.patch(
+    '/supplier/orders/:orderId',
+    auth,
+    validate({ params: StoreOrderParamsSchema, body: StoreOrderUpdateSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await orderRepo.updateSupplierOrder(
+        req.auth.partnerId,
+        req.validated.params.orderId,
+        req.validated.body,
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.supplier-order.update',
+        targetType: 'store-order',
+        targetId: req.validated.params.orderId,
+        detail: { status: data.status },
+      });
+      return sendSuccess(res, { message: `Order marked ${data.status}`, data });
     }),
   );
 

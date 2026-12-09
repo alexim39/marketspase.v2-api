@@ -51,6 +51,7 @@ export const ORA_CAPABILITIES = Object.freeze([
   cap('wallet.compensation', 'Wallet', 'Compensation', '/dashboard/compensation', OPEN, 'Review rank, commissions and mentor bonus.'),
   cap('wallet.billing', 'Wallet', 'Billing and withdrawals', '/dashboard/settings/billing', OPEN, 'Manage bank details and withdrawal state.'),
   cap('products.catalog', 'Products', 'Product catalogue', '/dashboard/products', OPEN, 'Browse products for use or resale.'),
+  cap('products.sell', 'Products', 'Sell a product', '/dashboard/products/sell', OPEN, 'Upload a product for admin approval and track its status.'),
   cap('products.my-store', 'Products', 'My store', '/dashboard/products/my-store', OPEN, 'Review store status and listings.'),
   cap('products.store-orders', 'Products', 'Store orders', '/dashboard/products/store-orders', OPEN, 'Fulfil orders and check escrow.'),
   cap('products.resell', 'Products', 'Resell', '/dashboard/products/resell', OPEN, 'Review partner pricing and resale margin.'),

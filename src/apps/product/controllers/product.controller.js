@@ -21,6 +21,8 @@ import { SearchMissModel } from '../../../modules/search/infrastructure/SearchMi
 import { cleanShipping } from '../domain/Shipping.js';
 import { canBuyResale, cartSaleMode, resalePrices } from '../domain/Resale.js';
 import { aggregateStockRequirements, isStockTracked } from '../domain/Stock.js';
+import { computeSupplierProductPricing } from '../domain/SupplierProductPricing.js';
+import { partnerCapabilities } from '../../../modules/identity-access/domain/PartnerCapabilities.js';
 import {
   computeProductPricing,
   normalizePricingMode,
@@ -28,6 +30,8 @@ import {
 } from '../domain/ProductPricing.js';
 import { buildImageStore } from '../../../modules/settings/infrastructure/CloudinaryClient.js';
 import { env } from '../../../shared/config/env.js';
+import { StoreProductModel, StoreInventoryModel } from '../../../modules/stores/infrastructure/Store.models.js';
+import { refreshStoreInStock } from '../../../modules/stores/infrastructure/StoreInventoryFlags.js';
 
 const productCommissionPlan = () => (
   process.env.PRODUCT_COMMISSION_PLAN === 'legacy' ? 'legacy' : 'growth'
@@ -190,6 +194,60 @@ export const decideOrder = async (req, res) => {
           );
           claimed.stockRestored = true;
           claimed.stockRestoredAt = now;
+        }
+      }
+
+      if (claimed.supplierType === 'partner' && claimed.supplierId) {
+        if (status === 'Fulfilled' && claimed.escrow?.status === 'held') {
+          const supplierAmount = Math.max(Number(claimed.supplierAmount) || 0, 0);
+          if (supplierAmount > 0) {
+            const supplier = await PartnersModel.findByIdAndUpdate(
+              claimed.supplierId,
+              { $inc: { balance: supplierAmount } },
+              { new: true, ...opts },
+            ).lean();
+            if (!supplier) {
+              throw new AppError('Product supplier not found', 404, 'NOT_FOUND');
+            }
+            await TransactionModel.create(
+              [{
+                partnerId: claimed.supplierId,
+                amount: supplierAmount,
+                balanceBefore: Number(supplier.balance ?? 0) - supplierAmount,
+                balanceAfter: supplier.balance ?? null,
+                status: 'Completed',
+                paymentMethod: 'Supplier Payout',
+                transactionType: 'Credit',
+                reference: `SUP-${claimed.orderNumber || String(claimed._id)}`,
+                date: now,
+                decisionNote: 'Partner product escrow released after fulfilment',
+              }],
+              opts,
+            );
+          }
+          await CartModel.updateOne(
+            { _id: claimed._id },
+            {
+              $set: {
+                'escrow.status': 'released',
+                'escrow.releasedAt': now,
+                'escrow.note': 'Supplier paid after fulfilment',
+              },
+            },
+            opts,
+          );
+        } else if (status === 'Cancelled' && claimed.escrow?.status === 'held') {
+          await CartModel.updateOne(
+            { _id: claimed._id },
+            {
+              $set: {
+                'escrow.status': 'refunded',
+                'escrow.refundedAt': now,
+                'escrow.note': 'Buyer refunded; supplier escrow cancelled',
+              },
+            },
+            opts,
+          );
         }
       }
 
@@ -412,7 +470,19 @@ const PUBLIC_HIDDEN_FIELDS = [
   'costBreakdown',
   'pricing',
   'mentorBonus',
+  'supplierNetPrice',
+  'platformMargin',
+  'platformMarginRate',
+  'supplierPricing',
 ];
+
+/** Admin-owned rows predate approvalStatus, so treat a missing value as approved. */
+const approvedProductMatch = {
+  $or: [
+    { approvalStatus: 'approved' },
+    { approvalStatus: { $exists: false } },
+  ],
+};
 
 const toPublicProduct = (product, { includeResale = false } = {}) => {
   if (!product) return product;
@@ -423,12 +493,106 @@ const toPublicProduct = (product, { includeResale = false } = {}) => {
     ...product,
     media,
     resaleEnabled: product.pricingMode !== 'direct' && Number(product.partnerPrice) > 0,
+    supplier: product.supplierType === 'partner'
+      ? {
+        id: String(product.supplierId ?? ''),
+        name: product.supplierName ?? 'MarketSpase partner',
+        type: 'partner',
+        fulfilmentMode: product.fulfilmentMode ?? 'supplier_drop_ship',
+      }
+      : { id: null, name: 'MarketSpase', type: 'platform', fulfilmentMode: 'platform' },
+    location: product.location ?? null,
+    deliveryStates: Array.isArray(product.deliveryStates) ? product.deliveryStates : [],
+    suggestedRetailPrice: product.supplierType === 'partner'
+      ? Number(product.retailPrice) || 0
+      : undefined,
   };
   for (const field of PUBLIC_HIDDEN_FIELDS) {
     if (includeResale && (field === 'partnerPrice' || field === 'retailPrice')) continue;
     delete result[field];
   }
   return result;
+};
+
+const normalizedPlace = (value) => String(value ?? '').trim().toLowerCase();
+
+/** Rank nearby suppliers first; far products stay visible but lower. */
+const proximityScore = (product, buyer = {}) => {
+  const location = product?.location ?? {};
+  const buyerState = normalizedPlace(buyer.state);
+  const buyerCity = normalizedPlace(buyer.city);
+  const buyerArea = normalizedPlace(buyer.area);
+  const productState = normalizedPlace(location.state);
+  const productCity = normalizedPlace(location.city);
+  const productArea = normalizedPlace(location.area);
+  if (buyerState && Array.isArray(product?.deliveryStates) && product.deliveryStates.length > 0) {
+    const delivers = product.deliveryStates.some((state) => normalizedPlace(state) === buyerState);
+    if (!delivers) return -1;
+  }
+  if (buyerArea && productArea && buyerArea === productArea) return 4;
+  if (buyerCity && productCity && buyerCity === productCity) return 3;
+  if (buyerState && productState && buyerState === productState) return 2;
+  if (buyerState && productState) return 0;
+  return 1;
+};
+
+const sortProductsByProximity = (products, buyer = {}) => (
+  [...products].sort((a, b) => (
+    proximityScore(b, buyer) - proximityScore(a, buyer)
+    || (Number(b.featured) || 0) - (Number(a.featured) || 0)
+    || (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0)
+    || new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime()
+  ))
+);
+
+const cleanLocation = (value) => {
+  if (!value || typeof value !== 'object') return null;
+  const location = {
+    country: cleanText(value.country, 80) || 'Nigeria',
+    state: cleanText(value.state, 120),
+    city: cleanText(value.city, 120),
+    area: cleanText(value.area, 120),
+    lat: value.lat === null || value.lat === undefined || value.lat === '' ? null : Number(value.lat),
+    lng: value.lng === null || value.lng === undefined || value.lng === '' ? null : Number(value.lng),
+  };
+  if (!location.state || !location.city) return null;
+  if (location.lat !== null && !Number.isFinite(location.lat)) location.lat = null;
+  if (location.lng !== null && !Number.isFinite(location.lng)) location.lng = null;
+  return location;
+};
+
+const cleanDeliveryStates = (value) => {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value
+    .map((state) => cleanText(state, 120))
+    .filter(Boolean))]
+    .slice(0, 37);
+};
+
+const partnerCanSell = (partner) => {
+  const caps = partnerCapabilities(partner);
+  return caps.activated && caps.kycVerified && !caps.suspended;
+};
+
+const supplierPricingFields = (body, existing = {}) => {
+  const supplierNetPrice = body.supplierNetPrice !== undefined
+    ? cleanNumber(body.supplierNetPrice, 'Your price')
+    : Number(existing.supplierNetPrice) || 0;
+  const retailPrice = body.retailPrice !== undefined
+    ? cleanNumber(body.retailPrice, 'Selling price')
+    : Number(existing.retailPrice) || 0;
+  const platformMarginRate = body.platformMarginRate !== undefined
+    ? cleanRate(body.platformMarginRate, 'Platform margin')
+    : existing.platformMarginRate;
+  const commissionable = body.commissionable !== undefined
+    ? Boolean(body.commissionable)
+    : existing.commissionable !== false;
+  return computeSupplierProductPricing({
+    supplierNetPrice,
+    retailPrice,
+    commissionable,
+    platformMarginRate,
+  });
 };
 
 const cleanProductFields = (body = {}) => {
@@ -516,6 +680,111 @@ const cleanProductFields = (body = {}) => {
   return out;
 };
 
+const generateProductSku = (category = 'PRD') => {
+  const prefix = String(category || 'PRD').replace(/[^a-z0-9]/gi, '').slice(0, 3).toUpperCase() || 'PRD';
+  const stamp = Date.now().toString(36).toUpperCase().slice(-6);
+  const random = Math.random().toString(36).slice(2, 5).toUpperCase();
+  return `MS-${prefix}-${stamp}${random}`;
+};
+
+/** Partner-facing product fields. Platform pricing is always computed server-side. */
+const cleanPartnerProductFields = (body = {}) => {
+  const out = {};
+  if (body.name !== undefined) {
+    const name = cleanText(body.name, 200);
+    if (!name) throw new Error('Product name is required');
+    out.name = name;
+  }
+  if (body.sku !== undefined) out.sku = cleanText(body.sku, 64);
+  if (body.category !== undefined) out.category = cleanText(body.category, 80) || 'Essentials';
+  if (body.shortDesc !== undefined) out.shortDesc = cleanText(body.shortDesc, 240);
+  if (body.desc !== undefined) out.desc = String(body.desc).slice(0, 8000);
+  if (body.benefits !== undefined) out.benefits = cleanStringList(body.benefits, { maxItems: 8, maxLength: 200 });
+  if (body.howToUse !== undefined) out.howToUse = cleanText(body.howToUse, 1200);
+  if (body.deliveryNote !== undefined) out.deliveryNote = cleanText(body.deliveryNote, 1200);
+  if (body.stock !== undefined) out.stock = cleanNumber(body.stock, 'Stock');
+  if (body.supplierNetPrice !== undefined) {
+    out.supplierNetPrice = cleanNumber(body.supplierNetPrice, 'Your price');
+  }
+  if (body.retailPrice !== undefined) {
+    out.retailPrice = cleanNumber(body.retailPrice, 'Selling price');
+  }
+  if (body.location !== undefined) {
+    const location = cleanLocation(body.location);
+    if (!location) throw new Error('Add your state and city so nearby partners can find the product.');
+    out.location = location;
+  }
+  if (body.deliveryStates !== undefined) {
+    out.deliveryStates = cleanDeliveryStates(body.deliveryStates);
+  }
+  if (body.media !== undefined) {
+    const media = cleanMediaList(body.media);
+    out.media = media;
+    Object.assign(out, mediaToLegacyFields(media));
+  } else if (body.img !== undefined || body.gallery !== undefined) {
+    const legacyImages = [body.img, ...(body.gallery ?? [])]
+      .map((url) => cleanText(url, 1000))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (legacyImages.length > 0) {
+      const media = legacyImages.map((url, index) => ({
+        type: 'image',
+        url,
+        thumbnailUrl: url,
+        publicId: null,
+        width: null,
+        height: null,
+        duration: null,
+        order: index,
+      }));
+      out.media = media;
+      Object.assign(out, mediaToLegacyFields(media));
+    }
+  }
+  return out;
+};
+
+const applySupplierPricing = (fields = {}, existing = {}) => {
+  const pricing = supplierPricingFields(fields, existing);
+  const gross = pricing.grossWholesalePrice;
+  return {
+    ...fields,
+    price: gross,
+    partnerPrice: gross,
+    cogs: pricing.supplierNetPrice,
+    retailPrice: pricing.retailPrice,
+    platformMargin: pricing.platformMargin,
+    platformMarginRate: pricing.platformMarginRate,
+    commissionable: pricing.commissionable,
+    pricingMode: 'both',
+    pricing: {
+      mode: 'both',
+      sellingPrice: gross,
+      landedCost: pricing.supplierNetPrice,
+      totalCostPerUnit: pricing.supplierNetPrice,
+      paymentFee: pricing.paymentFee,
+      commissionBase: pricing.platformMargin,
+      commission: pricing.commission,
+      refundReserve: pricing.refundReserve,
+      rankReserve: pricing.rankReserve,
+      platformContribution: pricing.platformContribution,
+      platformContributionPct: pricing.platformContributionPct,
+      minimumRetailPrice: pricing.minimumRetailPrice,
+      recommendedRetailPrice: pricing.recommendedRetailPrice,
+      partnerMargin: pricing.resellerMargin,
+      partnerMarginPct: pricing.resellerMarginPct,
+      partnerMarginPercent: pricing.resellerMarginPct * 100,
+      storeServiceFee: pricing.storeServiceFee,
+      status: pricing.status,
+      canPublish: pricing.canPublish,
+      reasons: pricing.reasons,
+      warnings: pricing.warnings,
+      computedAt: new Date(),
+    },
+    supplierPricing: pricing,
+  };
+};
+
 /**
  * Admin product catalog (role-gated at the route). Whitelisted fields
  * only; updates never duplicate the row.
@@ -589,6 +858,642 @@ const assertPublishable = (fields = {}, existing = {}, { requireCosts = true } =
   }
 };
 
+/** Supplier order queue: partner products only, scoped to the signed-in supplier. */
+export const listSupplierOrders = async (req, res) => {
+  try {
+    const status = req.query.status ?? 'Pending';
+    if (!['Pending', 'Fulfilled', 'Cancelled'].includes(status) && status !== 'All') {
+      return res.status(400).json({ message: 'Invalid status filter', success: false });
+    }
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+    const skip = Math.max(Number(req.query.skip) || 0, 0);
+    const filter = {
+      supplierType: 'partner',
+      supplierId: req.auth.partnerId,
+      ...(status === 'All' ? {} : { orderStatus: status }),
+    };
+    const [rows, total] = await Promise.all([
+      CartModel.find(filter)
+        .populate('products.product', 'name img')
+        .sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      CartModel.countDocuments(filter),
+    ]);
+    res.status(200).json({
+      message: 'Supplier orders retrieved successfully!',
+      data: rows,
+      meta: { total, limit, skip },
+      success: true,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Error retrieving supplier orders', error: error.message, success: false });
+  }
+};
+
+/** Supplier marks their order fulfilled with tracking; escrow and commissions release. */
+export const supplierFulfilOrder = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const order = await CartModel.findOne({
+      _id: id,
+      supplierType: 'partner',
+      supplierId: req.auth.partnerId,
+    }).select('orderStatus').lean();
+    if (!order) {
+      return res.status(404).json({ message: 'Supplier order not found', success: false });
+    }
+    if ((order.orderStatus ?? 'Pending') !== 'Pending') {
+      return res.status(409).json({ message: `Cannot fulfil a ${order.orderStatus} order`, success: false });
+    }
+    const courier = cleanText(req.body?.courier, 120);
+    const trackingNumber = cleanText(req.body?.trackingNumber, 120);
+    const trackingUrl = cleanText(req.body?.trackingUrl, 500);
+    if (!courier || !trackingNumber) {
+      return res.status(400).json({
+        message: 'Add the courier and tracking number before fulfilling the order',
+        success: false,
+      });
+    }
+    await CartModel.updateOne(
+      { _id: id, supplierId: req.auth.partnerId },
+      {
+        $set: {
+          supplierFulfilment: {
+            courier,
+            trackingNumber,
+            trackingUrl,
+            note: cleanText(req.body?.note, 1000),
+            shippedAt: new Date(),
+          },
+        },
+      },
+    );
+    req.body = { status: 'Fulfilled' };
+    return decideOrder(req, res);
+  } catch (error) {
+    res.status(500).json({ message: 'Error fulfilling supplier order', error: error.message, success: false });
+  }
+};
+
+const supplierPartnerFor = async (req) => {
+  const partner = await PartnersModel.findById(req.auth?.partnerId).lean();
+  if (!partner) return { error: { status: 401, message: 'Sign in to continue' } };
+  if (!partnerCanSell(partner)) {
+    return {
+      error: {
+        status: 403,
+        message: 'Only activated, verified partners can sell products. Complete activation and KYC first.',
+      },
+    };
+  }
+  return { partner };
+};
+
+export const listMyPartnerProducts = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const rows = await ProductModel.find({
+      supplierType: 'partner',
+      supplierId: partner._id,
+    }).sort({ createdAt: -1 }).lean();
+    return res.status(200).json({
+      message: 'Your products retrieved successfully!',
+      data: rows,
+      success: true,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: 'Error retrieving your products', error: error.message, success: false });
+  }
+};
+
+/** Supplier cockpit: products, stock, units sold, sales and escrow at a glance. */
+const deleteProductAssetsAndListings = async (product) => {
+  if (!product?._id) return { listings: 0, media: 0 };
+  const listings = await StoreProductModel.find({ productId: product._id })
+    .select('storeId')
+    .lean();
+  const storeIds = [...new Set(listings.map((listing) => String(listing.storeId)))];
+  await StoreProductModel.deleteMany({ productId: product._id });
+  await StoreInventoryModel.deleteMany({ productId: product._id });
+  for (const storeId of storeIds) {
+    await refreshStoreInStock(storeId).catch(() => null);
+  }
+  const media = mediaForProduct(product).filter((item) => item.publicId);
+  if (media.length > 0) {
+    const mediaStore = productMediaStore();
+    await Promise.all(media.map((item) => (
+      mediaStore.destroy(item.publicId, {
+        resourceType: item.type === 'video' ? 'video' : 'image',
+      }).catch(() => null)
+    )));
+  }
+  return { listings: listings.length, media: media.length };
+};
+
+/** Supplier deletes their own product. Media and store listings are removed. */
+export const deletePartnerProduct = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const product = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+      supplierId: partner._id,
+    }).lean();
+    if (!product) {
+      return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    const removed = await deleteProductAssetsAndListings(product);
+    await ProductModel.deleteOne({ _id: product._id });
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.delete',
+      targetType: 'product',
+      targetId: String(product._id),
+      detail: { name: product.name, ...removed },
+    });
+    return res.status(200).json({
+      message: 'Product deleted and media removed from storage',
+      data: { id: String(product._id), ...removed },
+      success: true,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      message: error.message || 'Error deleting product',
+      success: false,
+    });
+  }
+};
+
+/** Admin deletes any catalog product. Media and partner listings are removed. */
+export const deleteProduct = async (req, res) => {
+  try {
+    const product = await ProductModel.findById(req.params.id).lean();
+    if (!product) {
+      return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    const removed = await deleteProductAssetsAndListings(product);
+    await ProductModel.deleteOne({ _id: product._id });
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.delete',
+      targetType: 'product',
+      targetId: String(product._id),
+      detail: { name: product.name, supplierType: product.supplierType, ...removed },
+    });
+    return res.status(200).json({
+      message: 'Product deleted and media removed from storage',
+      data: { id: String(product._id), ...removed },
+      success: true,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      message: error.message || 'Error deleting product',
+      success: false,
+    });
+  }
+};
+
+export const listPartnerProductManagement = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const products = await ProductModel.find({
+      supplierType: 'partner',
+      supplierId: partner._id,
+    }).sort({ createdAt: -1 }).lean();
+    const productIds = products.map((product) => product._id);
+    const orders = productIds.length
+      ? await CartModel.find({
+        supplierType: 'partner',
+        supplierId: partner._id,
+        orderStatus: { $in: ['Pending', 'Fulfilled'] },
+        'products.product': { $in: productIds },
+      }).sort({ createdAt: -1 }).lean()
+      : [];
+
+    const stats = new Map();
+    for (const product of products) {
+      stats.set(String(product._id), {
+        unitsSold: 0,
+        grossSales: 0,
+        supplierEarnings: 0,
+        escrowHeld: 0,
+        pendingOrders: 0,
+        fulfilledOrders: 0,
+        lastSaleAt: null,
+      });
+    }
+
+    for (const order of orders) {
+      const seen = new Set();
+      for (const line of order.products ?? []) {
+        if (line.supplierType !== 'partner') continue;
+        const key = String(line.product);
+        const row = stats.get(key);
+        if (!row) continue;
+        const quantity = Math.max(Number(line.quantity) || 0, 0);
+        const amount = Math.max(Number(line.price) || 0, 0) * quantity;
+        const supplierAmount = Math.max(Number(line.supplierNetPrice) || 0, 0) * quantity;
+        row.unitsSold += quantity;
+        row.grossSales += amount;
+        if (order.orderStatus === 'Fulfilled') {
+          row.supplierEarnings += supplierAmount;
+        } else {
+          row.escrowHeld += supplierAmount;
+        }
+        if (!row.lastSaleAt || new Date(order.createdAt) > new Date(row.lastSaleAt)) {
+          row.lastSaleAt = order.createdAt;
+        }
+        if (!seen.has(key)) {
+          if (order.orderStatus === 'Fulfilled') row.fulfilledOrders += 1;
+          else row.pendingOrders += 1;
+          seen.add(key);
+        }
+      }
+    }
+
+    const rows = products.map((product) => ({
+      ...product,
+      stats: stats.get(String(product._id)),
+    }));
+    const summary = rows.reduce((acc, product) => {
+      acc.products += 1;
+      acc.active += product.approvalStatus === 'approved' ? 1 : 0;
+      acc.pendingApproval += ['draft', 'pending', 'rejected'].includes(product.approvalStatus) ? 1 : 0;
+      acc.totalStock += Math.max(Number(product.stock) || 0, 0);
+      acc.unitsSold += product.stats.unitsSold;
+      acc.grossSales += product.stats.grossSales;
+      acc.supplierEarnings += product.stats.supplierEarnings;
+      acc.escrowHeld += product.stats.escrowHeld;
+      return acc;
+    }, {
+      products: 0,
+      active: 0,
+      pendingApproval: 0,
+      totalStock: 0,
+      unitsSold: 0,
+      grossSales: 0,
+      supplierEarnings: 0,
+      escrowHeld: 0,
+    });
+
+    return res.status(200).json({
+      message: 'Supplier product management retrieved',
+      data: {
+        summary: {
+          ...summary,
+          grossSales: Math.round(summary.grossSales * 100) / 100,
+          supplierEarnings: Math.round(summary.supplierEarnings * 100) / 100,
+          escrowHeld: Math.round(summary.escrowHeld * 100) / 100,
+        },
+        products: rows,
+        recentOrders: orders.slice(0, 10),
+      },
+      success: true,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: 'Error retrieving product management',
+      error: error.message,
+      success: false,
+    });
+  }
+};
+
+export const createPartnerProduct = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const fields = cleanPartnerProductFields(req.body ?? {});
+    if (!fields.name) {
+      return res.status(400).json({ message: 'Product name is required', success: false });
+    }
+    if (!(Number(fields.supplierNetPrice) > 0)) {
+      return res.status(400).json({ message: 'Enter the price you must receive for this product', success: false });
+    }
+    if (!(Number(fields.retailPrice) > 0)) {
+      return res.status(400).json({ message: 'Enter the price partners should sell this product for', success: false });
+    }
+    if (!fields.location) {
+      return res.status(400).json({ message: 'Add your state and city so nearby partners can find the product', success: false });
+    }
+    if (!fields.sku) fields.sku = generateProductSku(fields.category);
+    const priced = applySupplierPricing(fields, {});
+    const product = await ProductModel.create({
+      ...priced,
+      sku: fields.sku,
+      supplierType: 'partner',
+      supplierId: partner._id,
+      supplierName: [partner.name, partner.surname].filter(Boolean).join(' ') || partner.username || 'Partner',
+      approvalStatus: 'draft',
+      status: 'draft',
+      fulfilmentMode: 'supplier_drop_ship',
+      stock: fields.stock ?? 0,
+      deliveryStates: fields.deliveryStates ?? [fields.location.state],
+      commissionable: true,
+      pricingMode: 'both',
+    });
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.create',
+      targetType: 'product',
+      targetId: String(product._id),
+      detail: { name: product.name, supplierNetPrice: product.supplierNetPrice, status: product.approvalStatus },
+    });
+    return res.status(201).json({
+      message: 'Product draft created. Add media and submit it for approval.',
+      data: product,
+      success: true,
+    });
+  } catch (error) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message, code: error.code, success: false });
+    }
+    return res.status(400).json({ message: error.message || 'Error creating product', success: false });
+  }
+};
+
+export const updatePartnerProduct = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const existing = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+      supplierId: partner._id,
+    }).lean();
+    if (!existing) {
+      return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    if (existing.approvalStatus === 'pending') {
+      return res.status(409).json({
+        message: 'This product is waiting for admin approval. You can edit it after the review.',
+        success: false,
+      });
+    }
+    const fields = cleanPartnerProductFields(req.body ?? {});
+    if (Object.keys(fields).length === 0) {
+      return res.status(400).json({ message: 'Nothing to update', success: false });
+    }
+    const stockOnly = Object.keys(fields).every((key) => key === 'stock');
+    const priced = applySupplierPricing({ ...existing, ...fields }, existing);
+    const materialChange = !stockOnly && ['name', 'sku', 'category', 'shortDesc', 'desc', 'benefits', 'howToUse', 'deliveryNote', 'media', 'img', 'gallery', 'supplierNetPrice', 'retailPrice', 'location', 'deliveryStates']
+      .some((key) => fields[key] !== undefined);
+
+    const removedAssets = [];
+    if (fields.media !== undefined) {
+      const previous = mediaForProduct(existing);
+      const nextIds = new Set(fields.media.map((item) => item.publicId).filter(Boolean));
+      for (const item of previous) {
+        if (item.publicId && !nextIds.has(item.publicId)) {
+          removedAssets.push({
+            publicId: item.publicId,
+            resourceType: item.type === 'video' ? 'video' : 'image',
+          });
+        }
+      }
+    }
+
+    const updated = await ProductModel.findByIdAndUpdate(
+      existing._id,
+      {
+        $set: {
+          ...priced,
+          ...(materialChange ? {
+            approvalStatus: 'draft',
+            status: 'draft',
+            submittedAt: null,
+            reviewedAt: null,
+            reviewedBy: null,
+            rejectionReason: '',
+          } : {}),
+        },
+      },
+      { new: true },
+    ).lean();
+
+    if (removedAssets.length > 0) {
+      const mediaStore = productMediaStore();
+      await Promise.all(removedAssets.map((asset) => (
+        mediaStore.destroy(asset.publicId, { resourceType: asset.resourceType }).catch(() => null)
+      )));
+    }
+
+    return res.status(200).json({ message: 'Product updated', data: updated, success: true });
+  } catch (error) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message, code: error.code, success: false });
+    }
+    return res.status(400).json({ message: error.message || 'Error updating product', success: false });
+  }
+};
+
+export const submitPartnerProduct = async (req, res) => {
+  try {
+    const { partner, error } = await supplierPartnerFor(req);
+    if (error) return res.status(error.status).json({ message: error.message, success: false });
+    const existing = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+      supplierId: partner._id,
+    }).lean();
+    if (!existing) {
+      return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    if (existing.approvalStatus === 'pending') {
+      return res.status(409).json({ message: 'This product is already waiting for approval', success: false });
+    }
+    const mediaCount = mediaForProduct(existing).length;
+    if (mediaCount < 1) {
+      return res.status(400).json({ message: 'Add at least one image or video before submitting', success: false });
+    }
+    if (!(Number(existing.supplierNetPrice) > 0)) {
+      return res.status(400).json({ message: 'Set the price you must receive', success: false });
+    }
+    if (!(Number(existing.retailPrice) > 0)) {
+      return res.status(400).json({ message: 'Set the price partners should sell at', success: false });
+    }
+    if (!existing.location?.state || !existing.location?.city) {
+      return res.status(400).json({ message: 'Add your state and city before submitting', success: false });
+    }
+    const pricing = supplierPricingFields({}, existing);
+    if (!pricing.canPublish) {
+      return res.status(400).json({
+        message: pricing.reasons[0] ?? 'Fix the pricing before submitting',
+        code: 'PRODUCT_NOT_PUBLISHABLE',
+        details: { reasons: pricing.reasons, warnings: pricing.warnings },
+        success: false,
+      });
+    }
+    const updated = await ProductModel.findByIdAndUpdate(
+      existing._id,
+      {
+        $set: {
+          ...applySupplierPricing({}, existing),
+          approvalStatus: 'pending',
+          status: 'draft',
+          submittedAt: new Date(),
+          rejectionReason: '',
+        },
+      },
+      { new: true },
+    ).lean();
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.submit',
+      targetType: 'product',
+      targetId: String(updated._id),
+      detail: { name: updated.name, supplierNetPrice: updated.supplierNetPrice },
+    });
+    return res.status(200).json({ message: 'Product submitted for admin approval', data: updated, success: true });
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Error submitting product', success: false });
+  }
+};
+
+export const listPartnerSubmissions = async (req, res) => {
+  try {
+    const status = cleanText(req.query.status, 30) || 'pending';
+    const filter = { supplierType: 'partner' };
+    if (status !== 'all') filter.approvalStatus = status;
+    const rows = await ProductModel.find(filter).sort({ submittedAt: -1, createdAt: -1 }).lean();
+    return res.status(200).json({ message: 'Partner submissions retrieved', data: rows, success: true });
+  } catch (error) {
+    return res.status(500).json({ message: 'Error retrieving submissions', error: error.message, success: false });
+  }
+};
+
+export const approvePartnerProduct = async (req, res) => {
+  try {
+    const existing = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+    }).lean();
+    if (!existing) return res.status(404).json({ message: 'Partner product not found', success: false });
+    if (mediaForProduct(existing).length < 1) {
+      return res.status(400).json({ message: 'This product has no media to approve', success: false });
+    }
+    const pricing = supplierPricingFields(req.body ?? {}, existing);
+    if (!pricing.canPublish) {
+      return res.status(400).json({
+        message: pricing.reasons[0] ?? 'Pricing must be fixed before approval',
+        code: 'PRODUCT_NOT_PUBLISHABLE',
+        details: { reasons: pricing.reasons, warnings: pricing.warnings },
+        success: false,
+      });
+    }
+    const now = new Date();
+    const updated = await ProductModel.findByIdAndUpdate(
+      existing._id,
+      {
+        $set: {
+          ...applySupplierPricing(req.body ?? {}, existing),
+          approvalStatus: 'approved',
+          status: 'active',
+          publishedAt: existing.publishedAt ?? now,
+          approvedAt: now,
+          reviewedAt: now,
+          reviewedBy: req.auth.partnerId,
+          rejectionReason: '',
+        },
+      },
+      { new: true },
+    ).lean();
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.approve',
+      targetType: 'product',
+      targetId: String(updated._id),
+      detail: { name: updated.name, supplierId: String(updated.supplierId), pricing: updated.supplierPricing },
+    });
+    return res.status(200).json({ message: 'Partner product approved', data: updated, success: true });
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Error approving product', success: false });
+  }
+};
+
+export const rejectPartnerProduct = async (req, res) => {
+  try {
+    const reason = cleanText(req.body?.reason, 500);
+    if (reason.length < 3) {
+      return res.status(400).json({ message: 'Add a reason for the rejection', success: false });
+    }
+    const updated = await ProductModel.findOneAndUpdate(
+      { _id: req.params.id, supplierType: 'partner' },
+      {
+        $set: {
+          approvalStatus: 'rejected',
+          status: 'draft',
+          rejectionReason: reason,
+          reviewedAt: new Date(),
+          reviewedBy: req.auth.partnerId,
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!updated) return res.status(404).json({ message: 'Partner product not found', success: false });
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.reject',
+      targetType: 'product',
+      targetId: String(updated._id),
+      detail: { reason },
+    });
+    return res.status(200).json({ message: 'Partner product rejected', data: updated, success: true });
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Error rejecting product', success: false });
+  }
+};
+
+export const suspendPartnerProduct = async (req, res) => {
+  try {
+    const updated = await ProductModel.findOneAndUpdate(
+      { _id: req.params.id, supplierType: 'partner' },
+      { $set: { approvalStatus: 'suspended', status: 'inactive' } },
+      { new: true },
+    ).lean();
+    if (!updated) return res.status(404).json({ message: 'Partner product not found', success: false });
+    void recordAudit({
+      actorId: req.auth.partnerId,
+      action: 'product.partner.suspend',
+      targetType: 'product',
+      targetId: String(updated._id),
+    });
+    return res.status(200).json({ message: 'Partner product suspended', data: updated, success: true });
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Error suspending product', success: false });
+  }
+};
+
+export const uploadPartnerProductMedia = async (req, res) => {
+  try {
+    const product = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+      supplierId: req.auth.partnerId,
+    }).select('_id').lean();
+    if (!product) return res.status(404).json({ message: 'Product not found', success: false });
+    return uploadProductMedia(req, res);
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Unable to upload media', success: false });
+  }
+};
+
+export const deletePartnerProductMedia = async (req, res) => {
+  try {
+    const product = await ProductModel.findOne({
+      _id: req.params.id,
+      supplierType: 'partner',
+      supplierId: req.auth.partnerId,
+    }).select('_id').lean();
+    if (!product) return res.status(404).json({ message: 'Product not found', success: false });
+    return deleteProductMedia(req, res);
+  } catch (error) {
+    return res.status(400).json({ message: error.message || 'Unable to remove media', success: false });
+  }
+};
+
 export const previewProductPricing = async (req, res) => {
   try {
     const body = req.body ?? {};
@@ -614,6 +1519,7 @@ export const adminCreateProduct = async (req, res) => {
     if (!fields.name) {
       return res.status(400).json({ message: 'Product name is required', success: false });
     }
+    if (!fields.sku) fields.sku = generateProductSku(fields.category);
     const requestedStatus = fields.publish === true ? 'active' : (fields.status ?? 'draft');
     if (requestedStatus !== 'draft' && fields.price === undefined) {
       return res.status(400).json({ message: 'Product name and price are required', success: false });
@@ -621,6 +1527,11 @@ export const adminCreateProduct = async (req, res) => {
 
     const pricing = pricingForProduct(fields, {});
     fields.status = requestedStatus;
+    fields.supplierType = 'platform';
+    fields.supplierId = null;
+    fields.approvalStatus = 'approved';
+    fields.fulfilmentMode = 'platform';
+    fields.approvedAt = new Date();
     if (pricing) fields.pricing = pricing;
     if (requestedStatus === 'active') {
       assertPublishable({ ...fields, pricing }, {});
@@ -657,6 +1568,12 @@ export const adminUpdateProduct = async (req, res) => {
     const existing = await ProductModel.findById(req.params.id).lean();
     if (!existing) {
       return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    if (existing.supplierType === 'partner') {
+      return res.status(400).json({
+        message: 'Partner products are managed from the partner approval queue',
+        success: false,
+      });
     }
     const fields = cleanProductFields(req.body ?? {});
     if (Object.keys(fields).length === 0) {
@@ -746,6 +1663,12 @@ export const publishProduct = async (req, res) => {
     const existing = await ProductModel.findById(req.params.id).lean();
     if (!existing) {
       return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    if (existing.supplierType === 'partner') {
+      return res.status(400).json({
+        message: 'Partner products are published from the partner approval queue',
+        success: false,
+      });
     }
     const pricing = pricingForProduct({}, existing);
     assertPublishable({ ...existing, pricing }, existing);
@@ -926,28 +1849,41 @@ export const getAllProducts = async (req, res) => {
       const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 500);
       const skip = Math.max(Number(req.query.skip) || 0, 0);
       const q = cleanText(req.query.q, 120);
-      const filter = { status: { $nin: ['draft', 'inactive', 'archived'] } };
+      const filter = {
+        $and: [
+          { status: { $nin: ['draft', 'inactive', 'archived'] } },
+          approvedProductMatch,
+        ],
+      };
       if (q) {
         const regex = new RegExp(escapeRegex(q), 'i');
-        filter.$or = [
-          { name: regex },
-          { shortDesc: regex },
-          { desc: regex },
-          { category: regex },
-          { sku: regex },
-        ];
+        filter.$and.push({
+          $or: [
+            { name: regex },
+            { shortDesc: regex },
+            { desc: regex },
+            { category: regex },
+            { sku: regex },
+          ],
+        });
       }
       // Hidden rows stay in the database for order history, but never show
-      // in the member/partner catalog.
+      // in the member/partner catalog. Nearby suppliers rank first; the
+      // catalog still keeps far products visible.
+      const buyer = {
+        state: cleanText(req.query.state, 120),
+        city: cleanText(req.query.city, 120),
+        area: cleanText(req.query.area, 120),
+      };
       const [products, total] = await Promise.all([
         ProductModel.find(filter)
-          .select('-cogs -shippingCost -retailPrice -commissionable -costBreakdown -pricing -mentorBonus')
-          .sort({ sortOrder: 1, createdAt: -1 })
-          .skip(skip)
-          .limit(limit)
+          .select('-cogs -shippingCost -retailPrice -commissionable -costBreakdown -pricing -mentorBonus -supplierNetPrice -platformMargin -platformMarginRate')
+          .limit(500)
           .lean(),
         ProductModel.countDocuments(filter),
       ]);
+      const ranked = sortProductsByProximity(products, buyer);
+      const page = ranked.slice(skip, skip + limit);
 
       if (q && total === 0 && mongoose.connection?.readyState === 1) {
         void SearchMissModel.create({
@@ -960,15 +1896,15 @@ export const getAllProducts = async (req, res) => {
       res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
       res.status(200).json({
         message: 'Products retrieved successfully!',
-        data: products.map(toPublicProduct),
+        data: page.map(toPublicProduct),
         meta: {
           q: q || null,
-          count: products.length,
+          count: page.length,
           total,
           limit,
           skip,
-          hasMore: skip + products.length < total,
-          next_action: skip + products.length < total ? 'load_more' : null,
+          hasMore: skip + page.length < Math.min(total, ranked.length),
+          next_action: skip + page.length < Math.min(total, ranked.length) ? 'load_more' : null,
         },
         success: true,
       });
@@ -1027,17 +1963,28 @@ export const listResaleProducts = async (req, res) => {
     }
 
     const products = await ProductModel.find({
-      status: { $nin: ['draft', 'inactive', 'archived'] },
-      partnerPrice: { $gt: 0 },
-      pricingMode: { $ne: 'direct' },
+      $and: [
+        {
+          status: { $nin: ['draft', 'inactive', 'archived'] },
+          partnerPrice: { $gt: 0 },
+          pricingMode: { $ne: 'direct' },
+        },
+        approvedProductMatch,
+      ],
     })
-      .select('name img gallery media category shortDesc price partnerPrice retailPrice stock featured sortOrder')
+      .select('name img gallery media category shortDesc price partnerPrice retailPrice stock featured sortOrder supplierType supplierId supplierName fulfilmentMode location deliveryStates')
       .sort({ sortOrder: 1, createdAt: -1 })
       .lean();
 
+    const buyer = {
+      state: cleanText(req.query.state, 120),
+      city: cleanText(req.query.city, 120),
+      area: cleanText(req.query.area, 120),
+    };
+    const ranked = sortProductsByProximity(products, buyer);
     res.status(200).json({
       message: 'Resale products retrieved successfully!',
-      data: products.map((product) => toPublicProduct(product, { includeResale: true })),
+      data: ranked.map((product) => toPublicProduct(product, { includeResale: true })),
       success: true,
     });
   } catch (error) {
@@ -1057,10 +2004,12 @@ export const getProductById = async (req, res) => {
       return res.status(404).json({ message: 'Product not found', success: false });
     }
     const product = await ProductModel.findOne({
-      _id: id,
-      status: { $nin: ['draft', 'inactive', 'archived'] },
+      $and: [
+        { _id: id, status: { $nin: ['draft', 'inactive', 'archived'] } },
+        approvedProductMatch,
+      ],
     })
-      .select('-cogs -shippingCost -retailPrice -commissionable -costBreakdown -pricing -mentorBonus')
+      .select('-cogs -shippingCost -commissionable -costBreakdown -pricing -mentorBonus -supplierNetPrice -platformMargin -platformMarginRate')
       .lean();
     if (!product) {
       return res.status(404).json({ message: 'Product not found', success: false });
@@ -1130,12 +2079,19 @@ export const Savecart = async (req, res) => {
     const cartProducts = [];
     const marginLines = [];
     const productNames = new Map();
+    const supplierIds = new Set();
+    let hasPlatformProduct = false;
+    let supplierAmount = 0;
+    let platformMarginAmount = 0;
+    let commissionAmount = 0;
     let totalCost = 0;
 
     for (const productData of products) {  
       const product = await ProductModel.findOne({
-        _id: productData._id,
-        status: { $nin: ['draft', 'inactive', 'archived'] },
+        $and: [
+          { _id: productData._id, status: { $nin: ['draft', 'inactive', 'archived'] } },
+          approvedProductMatch,
+        ],
       });
       if (!product) {  
         return res.status(400).json({
@@ -1173,13 +2129,40 @@ export const Savecart = async (req, res) => {
         });
       }
 
-      const cogs = Math.max(Number(product.cogs) || 0, 0);
+      const supplierType = product.supplierType === 'partner' ? 'partner' : 'platform';
+      const supplierId = supplierType === 'partner' ? product.supplierId : null;
+      if (supplierType === 'partner') {
+        if (!supplierId) {
+          return res.status(400).json({
+            message: `Product "${product.name ?? 'item'}" has no supplier account. Contact support.`,
+            success: false,
+          });
+        }
+        supplierIds.add(String(supplierId));
+      } else {
+        hasPlatformProduct = true;
+      }
+
+      const cogs = supplierType === 'partner'
+        ? Math.max(Number(product.supplierNetPrice) || 0, 0)
+        : Math.max(Number(product.cogs) || 0, 0);
       const shippingCost = Math.max(Number(product.shippingCost) || 0, 0);
-      const commissionable = product.commissionable === true && cogs > 0;
+      const commissionable = product.commissionable !== false && cogs > 0;
       const stockTracked = isStockTracked(product);
       const productId = String(product._id);
+      const platformMargin = supplierType === 'partner'
+        ? Math.max(Number(product.platformMargin) || 0, 0)
+        : Math.max(unitPrice - cogs - shippingCost, 0);
+      const lineCommission = supplierType === 'partner'
+        ? Math.max(Number(product.pricing?.commission) || (commissionable ? platformMargin * 0.185 : 0), 0)
+        : 0;
 
       totalCost += unitPrice * quantity;
+      if (supplierType === 'partner') {
+        supplierAmount += cogs * quantity;
+        platformMarginAmount += platformMargin * quantity;
+        commissionAmount += lineCommission * quantity;
+      }
       cartProducts.push({
         product: product._id,
         quantity,
@@ -1190,11 +2173,29 @@ export const Savecart = async (req, res) => {
         saleMode: lineMode,
         retailPrice,
         stockTracked,
+        supplierType,
+        supplierId,
+        supplierNetPrice: supplierType === 'partner' ? cogs : 0,
+        platformMargin,
+        commissionAmount: lineCommission,
       });
       marginLines.push({ price: unitPrice, quantity, cogs, shippingCost, commissionable });
 
       productNames.set(productId, product.name ?? 'Product');
     }  
+
+    if (supplierIds.size > 1) {
+      return res.status(400).json({
+        message: 'Order partner-supplied products from one supplier at a time.',
+        success: false,
+      });
+    }
+    if (supplierIds.size === 1 && hasPlatformProduct) {
+      return res.status(400).json({
+        message: 'Check out partner-supplied products separately from MarketSpase products.',
+        success: false,
+      });
+    }
 
     const stockRequired = aggregateStockRequirements(cartProducts);
 
@@ -1269,6 +2270,14 @@ export const Savecart = async (req, res) => {
           paymentMethod: 'Wallet',
           paymentReference: orderNumber,
           partner: partnerId,
+          supplierType: supplierIds.size === 1 ? 'partner' : 'platform',
+          supplierId: supplierIds.size === 1 ? [...supplierIds][0] : null,
+          supplierAmount: Math.round(supplierAmount * 100) / 100,
+          platformMarginAmount: Math.round(platformMarginAmount * 100) / 100,
+          commissionAmount: Math.round(commissionAmount * 100) / 100,
+          escrow: supplierIds.size === 1
+            ? { status: 'held', amount: totalCost, heldAt: now, note: 'Held until supplier fulfilment' }
+            : { status: 'none' },
         }],
         opts,
       );

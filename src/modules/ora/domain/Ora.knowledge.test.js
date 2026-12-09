@@ -47,6 +47,10 @@ test('platform knowledge carries the offer, activation, member journey and costs
   assert.match(facts, /Initial Planning Orientation/);
   assert.match(facts, /mentor bonus/i);
   assert.match(facts, /store service fee/i);
+  assert.match(facts, /Sell a product/i);
+  assert.match(facts, /admin must approve/i);
+  assert.match(facts, /held in escrow/i);
+  assert.match(facts, /nearby products/i);
   assert.match(facts, /never promise/i);
   assert.doesNotMatch(facts, /Diamond Project/);
 });

@@ -61,6 +61,14 @@ export const publicOrder = (order) => ({
     slug: order.storeSlug,
     name: order.storeName,
   },
+  supplier: order.supplierType === 'partner'
+    ? {
+      id: String(order.supplierId ?? ''),
+      name: order.supplierName ?? '',
+      type: 'partner',
+      fulfilmentMode: order.fulfilmentMode ?? 'supplier_drop_ship',
+    }
+    : { id: null, name: 'MarketSpase', type: 'platform', fulfilmentMode: 'store' },
   customer: {
     name: order.customer?.name ?? '',
     email: order.customer?.email ?? '',
@@ -74,6 +82,9 @@ export const publicOrder = (order) => ({
   items: (order.items ?? []).map((item) => ({
     storeProductId: String(item.storeProductId),
     productId: String(item.productId),
+    supplierType: item.supplierType ?? 'platform',
+    supplierId: item.supplierId ? String(item.supplierId) : null,
+    fulfilmentMode: item.fulfilmentMode ?? 'store',
     name: item.name,
     image: item.image ?? '',
     category: item.category ?? 'Essentials',
@@ -89,6 +100,9 @@ export const publicOrder = (order) => ({
     serviceFeePercent: Number(order.amounts?.serviceFeePercent) || 0,
     paymentFee: fromKobo(order.amounts?.paymentFeeKobo),
     partnerPending: fromKobo(order.amounts?.partnerPendingKobo),
+    supplierAmount: fromKobo(order.amounts?.supplierAmountKobo),
+    platformMargin: fromKobo(order.amounts?.platformMarginKobo),
+    resellerMargin: fromKobo(order.amounts?.resellerMarginKobo),
     currency: 'NGN',
   },
   payment: {
@@ -363,12 +377,16 @@ export class StoreOrderRepository {
     if (byId.size !== requested.length) {
       throw new ConflictException('One or more products are no longer available');
     }
-    const catalogStatuses = await ProductModel.find({
+    const catalogProducts = await ProductModel.find({
       _id: { $in: [...byId.values()].map((listing) => listing.productId) },
-    }).select('status').lean().catch(() => []);
+    }).select('status approvalStatus supplierType supplierId supplierName supplierNetPrice platformMargin price fulfilmentMode').lean().catch(() => []);
+    const catalogMap = new Map(catalogProducts.map((product) => [String(product._id), product]));
     const hiddenProductIds = new Set(
-      catalogStatuses
-        .filter((product) => ['draft', 'inactive', 'archived'].includes(product.status))
+      catalogProducts
+        .filter((product) => (
+          ['draft', 'inactive', 'archived'].includes(product.status)
+          || (product.approvalStatus && product.approvalStatus !== 'approved')
+        ))
         .map((product) => String(product._id)),
     );
     if ([...byId.values()].some((listing) => hiddenProductIds.has(String(listing.productId)))) {
@@ -376,7 +394,11 @@ export class StoreOrderRepository {
     }
 
     const items = [];
+    const supplierIds = new Set();
+    let hasPlatformItem = false;
     let merchandiseKobo = 0;
+    let supplierAmountKobo = 0;
+    let platformMarginKobo = 0;
     for (const requestedItem of requested) {
       const listing = byId.get(requestedItem.storeProductId);
       if (!listing) throw new ConflictException('One or more products are no longer available');
@@ -389,10 +411,33 @@ export class StoreOrderRepository {
       if (unitPriceKobo <= 0) {
         throw new ConflictException(`${listing.name} is not available for checkout`);
       }
+      const catalog = catalogMap.get(String(listing.productId));
+      const supplierType = catalog?.supplierType === 'partner' ? 'partner' : 'platform';
+      const supplierId = supplierType === 'partner' ? catalog?.supplierId : null;
+      if (supplierType === 'partner') {
+        if (!supplierId) throw new ConflictException(`${listing.name} has no supplier account`);
+        supplierIds.add(String(supplierId));
+      } else {
+        hasPlatformItem = true;
+      }
       const lineTotalKobo = unitPriceKobo * requestedItem.quantity;
+      const lineSupplierKobo = supplierType === 'partner'
+        ? toKobo(catalog?.supplierNetPrice) * requestedItem.quantity
+        : 0;
+      const linePlatformMarginKobo = supplierType === 'partner'
+        ? toKobo(catalog?.platformMargin) * requestedItem.quantity
+        : 0;
+      supplierAmountKobo += lineSupplierKobo;
+      platformMarginKobo += linePlatformMarginKobo;
       items.push({
         storeProductId: listing._id,
         productId: listing.productId,
+        supplierType,
+        supplierId,
+        supplierNetPriceKobo: supplierType === 'partner' ? toKobo(catalog?.supplierNetPrice) : 0,
+        grossWholesaleKobo: supplierType === 'partner' ? toKobo(catalog?.price) : 0,
+        platformMarginKobo: linePlatformMarginKobo,
+        fulfilmentMode: supplierType === 'partner' ? 'supplier_drop_ship' : 'store',
         name: listing.name,
         image: listing.image ?? '',
         category: listing.category ?? 'Essentials',
@@ -403,15 +448,36 @@ export class StoreOrderRepository {
       merchandiseKobo += lineTotalKobo;
     }
 
+    if (supplierIds.size > 1) {
+      throw new ValidationException('Order products from one partner supplier at a time');
+    }
+    if (supplierIds.size === 1 && hasPlatformItem) {
+      throw new ValidationException('Check out partner-supplied products separately from MarketSpase products');
+    }
+    const supplierId = supplierIds.size === 1 ? [...supplierIds][0] : null;
+    const supplierType = supplierId ? 'partner' : 'platform';
+    const supplierName = supplierId
+      ? (catalogProducts.find((product) => String(product.supplierId) === supplierId)?.supplierName ?? '')
+      : '';
+    const deliveryKobo = toKobo(store.deliveryFee);
+    if (supplierId) supplierAmountKobo += deliveryKobo;
+
     const customer = cleanCustomer(body.customer);
     assertCustomer(customer);
     const settings = await this.getStoreSettings();
     const amounts = storePricing({
       merchandiseKobo,
-      deliveryKobo: toKobo(store.deliveryFee),
+      deliveryKobo,
       percent: settings.serviceFeePercent,
     });
     if (amounts.totalKobo <= 0) throw new ValidationException('Order total must be above zero');
+    amounts.supplierAmountKobo = Math.max(supplierAmountKobo, 0);
+    amounts.platformMarginKobo = Math.max(platformMarginKobo, 0);
+    amounts.resellerMarginKobo = Math.max(
+      amounts.totalKobo - amounts.serviceFeeKobo - amounts.supplierAmountKobo - amounts.platformMarginKobo,
+      0,
+    );
+    amounts.partnerPendingKobo = amounts.resellerMarginKobo;
 
     const reference = newStoreOrderReference();
     const orderNumber = newStoreOrderNumber();
@@ -450,12 +516,16 @@ export class StoreOrderRepository {
             partnerId: store.partnerId,
             storeSlug: store.slug,
             storeName: store.name || store.slug,
+            supplierType,
+            supplierId,
+            supplierName,
+            fulfilmentMode: supplierId ? 'supplier_drop_ship' : 'store',
             customer,
             items,
             amounts: {
               ...amounts,
               paymentFeeKobo: 0,
-              partnerPendingKobo: amounts.totalKobo - amounts.serviceFeeKobo,
+              partnerPendingKobo: amounts.partnerPendingKobo,
             },
             payment: {
               provider: 'paystack',
@@ -607,7 +677,12 @@ export class StoreOrderRepository {
     const paymentFeeKobo = Number.isFinite(rawFee)
       ? Math.min(Math.max(Math.round(rawFee), 0), totalKobo)
       : 0;
-    const partnerPendingKobo = Math.max(totalKobo - serviceFeeKobo - paymentFeeKobo, 0);
+    const supplierAmountKobo = Math.max(Number(order.amounts?.supplierAmountKobo) || 0, 0);
+    const platformMarginKobo = Math.max(Number(order.amounts?.platformMarginKobo) || 0, 0);
+    const partnerPendingKobo = Math.max(
+      totalKobo - serviceFeeKobo - paymentFeeKobo - supplierAmountKobo - platformMarginKobo,
+      0,
+    );
     const paidAt = new Date();
 
     const result = await runInTransaction(async (session) => {
@@ -629,6 +704,7 @@ export class StoreOrderRepository {
             'payment.gatewayResponse': text(live?.gateway_response ?? live?.message, 300),
             'amounts.paymentFeeKobo': paymentFeeKobo,
             'amounts.partnerPendingKobo': partnerPendingKobo,
+            'amounts.resellerMarginKobo': partnerPendingKobo,
             'escrow.status': 'held',
           },
           $push: {
@@ -646,27 +722,29 @@ export class StoreOrderRepository {
       for (const item of claimed.items ?? []) {
         const quantity = Number(item.quantity) || 0;
         if (quantity <= 0) continue;
-        await StoreInventoryModel.updateOne(
-          { partnerId: claimed.partnerId, productId: item.productId },
-          { $inc: { quantity: -quantity } },
-          opts,
-        );
         await StoreProductModel.updateOne(
           { _id: item.storeProductId, partnerId: claimed.partnerId },
           { $inc: { soldCount: quantity } },
           opts,
         );
-        await StoreStockLedgerModel.create(
-          [{
-            partnerId: claimed.partnerId,
-            productId: item.productId,
-            quantity: -quantity,
-            type: 'store_sale',
-            reference: claimed.reference,
-            note: 'Store order paid',
-          }],
-          opts,
-        );
+        if (item.supplierType !== 'partner') {
+          await StoreInventoryModel.updateOne(
+            { partnerId: claimed.partnerId, productId: item.productId },
+            { $inc: { quantity: -quantity } },
+            opts,
+          );
+          await StoreStockLedgerModel.create(
+            [{
+              partnerId: claimed.partnerId,
+              productId: item.productId,
+              quantity: -quantity,
+              type: 'store_sale',
+              reference: claimed.reference,
+              note: 'Store order paid',
+            }],
+            opts,
+          );
+        }
       }
 
       await StoreEscrowLedgerModel.create(
@@ -703,6 +781,22 @@ export class StoreOrderRepository {
             amountKobo: partnerPendingKobo,
             note: 'Held in escrow until delivery plus return window',
           },
+          ...(supplierAmountKobo > 0 ? [{
+            orderId: claimed._id,
+            reference: claimed.reference,
+            partnerId: claimed.supplierId ?? claimed.partnerId,
+            type: 'supplier_pending',
+            amountKobo: supplierAmountKobo,
+            note: 'Held in escrow for the product supplier',
+          }] : []),
+          ...(platformMarginKobo > 0 ? [{
+            orderId: claimed._id,
+            reference: claimed.reference,
+            partnerId: claimed.partnerId,
+            type: 'platform_margin',
+            amountKobo: platformMarginKobo,
+            note: 'MarketSpase product margin',
+          }] : []),
         ],
         opts,
       );
@@ -815,6 +909,9 @@ export class StoreOrderRepository {
     if (order.payment?.status !== 'paid') {
       throw new ConflictException('This order has not been paid yet');
     }
+    if (order.supplierType === 'partner') {
+      throw new ConflictException('This order is fulfilled by the partner who supplied the product');
+    }
 
     const nextStatus = text(body.status, 20);
     const allowed = {
@@ -880,6 +977,90 @@ export class StoreOrderRepository {
       );
     }
     return publicOrder(updated);
+  }
+
+  /** Supplier drop-ship orders: the supplier moves processing -> shipped -> delivered. */
+  async updateSupplierOrder(supplierId, orderId, body = {}) {
+    if (!hasId(supplierId)) throw new ValidationException('Invalid supplier');
+    if (!hasId(orderId)) throw new ValidationException('Invalid order');
+    const order = await StoreOrderModel.findOne({ _id: orderId, supplierId }).lean();
+    if (!order) throw new NotFoundException('Supplier order not found');
+    if (order.payment?.status !== 'paid') {
+      throw new ConflictException('This order has not been paid yet');
+    }
+
+    const nextStatus = text(body.status, 20);
+    const allowed = {
+      paid: ['processing'],
+      processing: ['shipped'],
+      shipped: ['delivered'],
+    };
+    if (!allowed[order.status]?.includes(nextStatus)) {
+      throw new ConflictException(`Cannot move this order from ${order.status} to ${nextStatus}`);
+    }
+
+    const at = now();
+    const settings = await this.getStoreSettings();
+    const set = { status: nextStatus };
+    if (nextStatus === 'processing') set.processingAt = at;
+    if (nextStatus === 'shipped') set.shippedAt = at;
+    if (nextStatus === 'delivered') {
+      set.deliveredAt = at;
+      set['escrow.releaseAt'] = new Date(at.getTime() + settings.escrowHoldDays * 24 * 60 * 60 * 1000);
+    }
+    for (const [key, max] of [
+      ['courier', 120],
+      ['trackingNumber', 120],
+      ['trackingUrl', 500],
+      ['note', 1000],
+    ]) {
+      if (body[key] !== undefined) set[`fulfilment.${key}`] = text(body[key], max);
+    }
+
+    const updated = await StoreOrderModel.findOneAndUpdate(
+      { _id: orderId, supplierId, status: order.status },
+      {
+        $set: set,
+        $push: {
+          events: {
+            type: `supplier_${nextStatus}`,
+            at,
+            note: nextStatus === 'delivered'
+              ? 'Supplier marked delivered; escrow release scheduled after the return window'
+              : `Supplier marked ${nextStatus}`,
+          },
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!updated) throw new ConflictException('Order status changed. Refresh and try again');
+    if (nextStatus === 'shipped' || nextStatus === 'delivered') {
+      void this.events?.emit?.(
+        nextStatus === 'shipped' ? STORE_EVENTS.ORDER_SHIPPED : STORE_EVENTS.ORDER_DELIVERED,
+        {
+          orderId: String(updated._id),
+          partnerId: String(updated.partnerId),
+          reference: updated.reference,
+          orderNumber: updated.orderNumber,
+          customerName: updated.customer?.name ?? 'Customer',
+          customerEmail: updated.customer?.email ?? '',
+          storeName: updated.storeName ?? '',
+          trackingUrl: storeOrderTrackingUrl(updated),
+          courier: updated.fulfilment?.courier ?? '',
+          trackingNumber: updated.fulfilment?.trackingNumber ?? '',
+          trackingLink: updated.fulfilment?.trackingUrl ?? '',
+        },
+      );
+    }
+    return publicOrder(updated);
+  }
+
+  async listSupplierOrders(supplierId, { status, limit = 100 } = {}) {
+    if (!hasId(supplierId)) throw new ValidationException('Invalid supplier');
+    const filter = { supplierId: new mongoose.Types.ObjectId(supplierId) };
+    if (status) filter.status = status;
+    const orders = await StoreOrderModel.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
+    return orders.map(publicOrder);
   }
 
   async markCustomerReceived(reference, token) {
@@ -1333,6 +1514,35 @@ export class StoreOrderRepository {
           opts,
         );
       }
+      const supplierAmountKobo = Number(claimed.amounts?.supplierAmountKobo) || 0;
+      if (supplierAmountKobo > 0 && claimed.supplierId) {
+        await creditPartnerWallet(
+          { partners: PartnersModel, transactions: TransactionModel },
+          {
+            partnerId: claimed.supplierId,
+            amountNgn: fromKobo(supplierAmountKobo),
+            paymentMethod: 'Supplier Payout',
+            reference: `SUPPLIER-${claimed.reference}`,
+          },
+          opts,
+        );
+        await StoreEscrowLedgerModel.updateOne(
+          { orderId: claimed._id, type: 'supplier_pending' },
+          { $set: { status: 'released', note: 'Released to supplier wallet' } },
+          opts,
+        );
+        await StoreEscrowLedgerModel.create(
+          [{
+            orderId: claimed._id,
+            reference: claimed.reference,
+            partnerId: claimed.supplierId,
+            type: 'supplier_release',
+            amountKobo: supplierAmountKobo,
+            note: 'Released to supplier wallet after the return window',
+          }],
+          opts,
+        );
+      }
       await StoreEscrowLedgerModel.updateOne(
         { orderId: claimed._id, type: 'partner_pending' },
         { $set: { status: 'released', note: 'Released to partner wallet' } },
@@ -1377,6 +1587,7 @@ export class StoreOrderRepository {
 
     const released = order.escrow?.status === 'released';
     const partnerPendingNgn = fromKobo(order.amounts?.partnerPendingKobo ?? 0);
+    const supplierAmountNgn = fromKobo(order.amounts?.supplierAmountKobo ?? 0);
     if (released) {
       const partner = await PartnersModel.findById(order.partnerId).select('balance').lean();
       if (!partner) throw new NotFoundException('Partner not found');
@@ -1384,6 +1595,15 @@ export class StoreOrderRepository {
         throw new ConflictException(
           'Partner wallet balance is too low to recover this refund. Top up the partner wallet or process the refund manually.',
         );
+      }
+      if (order.supplierId && supplierAmountNgn > 0) {
+        const supplier = await PartnersModel.findById(order.supplierId).select('balance').lean();
+        if (!supplier) throw new NotFoundException('Supplier not found');
+        if (Number(supplier.balance ?? 0) < supplierAmountNgn) {
+          throw new ConflictException(
+            'Supplier wallet balance is too low to recover this refund. Top up the supplier wallet or process the refund manually.',
+          );
+        }
       }
     }
 
@@ -1446,22 +1666,24 @@ export class StoreOrderRepository {
             { $inc: { stock: quantity, soldCount: -quantity } },
             opts,
           );
-          await StoreInventoryModel.updateOne(
-            { partnerId: claimed.partnerId, productId: item.productId },
-            { $inc: { quantity } },
-            opts,
-          );
-          await StoreStockLedgerModel.create(
-            [{
-              partnerId: claimed.partnerId,
-              productId: item.productId,
-              quantity,
-              type: 'store_cancel',
-              reference: claimed.reference,
-              note: 'Stock returned after a refund',
-            }],
-            opts,
-          );
+          if (item.supplierType !== 'partner') {
+            await StoreInventoryModel.updateOne(
+              { partnerId: claimed.partnerId, productId: item.productId },
+              { $inc: { quantity } },
+              opts,
+            );
+            await StoreStockLedgerModel.create(
+              [{
+                partnerId: claimed.partnerId,
+                productId: item.productId,
+                quantity,
+                type: 'store_cancel',
+                reference: claimed.reference,
+                note: 'Stock returned after a refund',
+              }],
+              opts,
+            );
+          }
         }
         await StoreOrderModel.updateOne(
           { _id: claimed._id },
@@ -1504,6 +1726,32 @@ export class StoreOrderRepository {
             transactionType: 'Debit',
             reference: `STORE-REFUND-${claimed.reference}`,
           }],
+          opts,
+        );
+      }
+      if (released && claimed.supplierId && supplierAmountNgn > 0) {
+        const debited = await PartnersModel.findByIdAndUpdate(
+          claimed.supplierId,
+          { $inc: { balance: -supplierAmountNgn } },
+          { new: true, ...opts },
+        );
+        if (!debited) throw new NotFoundException('Supplier not found');
+        await TransactionModel.create(
+          [{
+            partnerId: claimed.supplierId,
+            amount: -supplierAmountNgn,
+            status: 'Completed',
+            paymentMethod: 'Supplier refund',
+            transactionType: 'Debit',
+            reference: `SUPPLIER-REFUND-${claimed.reference}`,
+          }],
+          opts,
+        );
+      }
+      if (claimed.supplierId) {
+        await StoreEscrowLedgerModel.updateOne(
+          { orderId: claimed._id, type: 'supplier_pending' },
+          { $set: { status: 'void', note: 'Voided by refund' } },
           opts,
         );
       }
@@ -1573,6 +1821,7 @@ export class StoreOrderRepository {
           $group: {
             _id: null,
             amountKobo: { $sum: '$amounts.partnerPendingKobo' },
+            supplierKobo: { $sum: '$amounts.supplierAmountKobo' },
             count: { $sum: 1 },
           },
         },
@@ -1583,6 +1832,7 @@ export class StoreOrderRepository {
           $group: {
             _id: null,
             amountKobo: { $sum: '$amounts.partnerPendingKobo' },
+            supplierKobo: { $sum: '$amounts.supplierAmountKobo' },
             count: { $sum: 1 },
           },
         },
@@ -1603,6 +1853,8 @@ export class StoreOrderRepository {
     return {
       heldAmount: fromKobo(held[0]?.amountKobo),
       releasedAmount: fromKobo(released[0]?.amountKobo),
+      supplierHeldAmount: fromKobo(held[0]?.supplierKobo),
+      supplierReleasedAmount: fromKobo(released[0]?.supplierKobo),
       serviceFees: fromKobo(paid[0]?.serviceFeeKobo),
       paymentFees: fromKobo(paid[0]?.paymentFeeKobo),
       heldOrders: Number(held[0]?.count) || 0,

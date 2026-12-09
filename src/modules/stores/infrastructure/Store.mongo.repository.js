@@ -91,6 +91,15 @@ const publicProduct = (product) => {
     stock: Number(product.stock) || 0,
     soldCount: Number(product.soldCount) || 0,
     status: product.status,
+    supplier: product.supplierType === 'partner'
+      ? {
+        id: String(product.supplierId ?? ''),
+        name: product.supplierName ?? 'MarketSpase partner',
+        type: 'partner',
+        fulfilmentMode: product.fulfilmentMode ?? 'supplier_drop_ship',
+      }
+      : { id: null, name: 'MarketSpase', type: 'platform', fulfilmentMode: 'store' },
+    fulfilmentMode: product.fulfilmentMode ?? 'store',
   };
 };
 
@@ -112,6 +121,7 @@ const publicStore = (store, productCount = 0, categories = []) => ({
   deliveryNote: store.deliveryNote ?? '',
   deliveryFee: Number(store.deliveryFee) || 0,
   returnPolicy: store.returnPolicy ?? '',
+  location: store.location ?? null,
   status: store.status,
   productCount,
   categories,
@@ -128,10 +138,10 @@ const privateStore = (store) => ({
 export class StoreRepository {
   async ensureStore(partnerId) {
     if (!hasId(partnerId)) throw new ValidationException('Invalid partner');
-    const partner = await PartnersModel.findById(partnerId)
-      .select('name surname username storeSlug phone profileImage accountState kycStatus suspendedAt')
-      .lean();
-    if (!partner) throw new NotFoundException('Partner not found');
+    const partnerDoc = await PartnersModel.findById(partnerId)
+      .select('name surname username storeSlug phone profileImage accountState kycStatus suspendedAt address');
+    if (!partnerDoc) throw new NotFoundException('Partner not found');
+    const partner = partnerDoc.toObject({ getters: true });
     if (!partnerCapabilities(partner).canOpenStore) {
       if (partner.accountState === 'member') {
         throw new ValidationException('Store is available to active partners');
@@ -144,6 +154,12 @@ export class StoreRepository {
     const slug = String(partner.username ?? '').trim().toLowerCase();
     if (!slug) throw new ValidationException('Set a username before opening a store');
 
+    const location = {
+      country: partner.address?.country || 'Nigeria',
+      state: partner.address?.state || '',
+      city: partner.address?.city || '',
+      area: '',
+    };
     const store = await StoreModel.findOneAndUpdate(
       { partnerId },
       {
@@ -156,6 +172,7 @@ export class StoreRepository {
           phone: partner.phone ?? '',
           status: 'draft',
         },
+        $set: { location },
       },
       { new: true, upsert: true, setDefaultsOnInsert: true },
     ).lean();
@@ -276,6 +293,68 @@ export class StoreRepository {
     ).lean();
     await refreshStoreInStock(product.storeId).catch(() => null);
     return publicProduct(updated);
+  }
+
+  /**
+   * Add an approved partner-supplied product to the signed-in partner's
+   * store. The supplier ships directly; no wholesale stock purchase is
+   * required. Retail price must clear the supplier pricing floor.
+   */
+  async createPartnerListing(partnerId, body = {}) {
+    if (!hasId(partnerId)) throw new ValidationException('Invalid partner');
+    if (!hasId(body.productId)) throw new ValidationException('Choose a product to add');
+    const store = await this.ensureStore(partnerId);
+    const product = await ProductModel.findOne({
+      _id: body.productId,
+      supplierType: 'partner',
+      approvalStatus: 'approved',
+      status: 'active',
+      fulfilmentMode: 'supplier_drop_ship',
+    }).lean();
+    if (!product) throw new NotFoundException('Approved partner product not found');
+    const existing = await StoreProductModel.findOne({
+      storeId: store._id,
+      productId: product._id,
+    }).lean();
+    if (existing) {
+      throw new ConflictException('This product is already in your store');
+    }
+    const floor = Number(product.pricing?.minimumRetailPrice)
+      || Number(product.supplierPricing?.minimumRetailPrice)
+      || Number(product.retailPrice)
+      || 0;
+    const retailPrice = money(body.retailPrice ?? product.retailPrice);
+    if (retailPrice <= 0) throw new ValidationException('Set a retail price for this product');
+    if (floor > 0 && retailPrice < floor) {
+      throw new ValidationException(`Retail price must be at least ₦${floor.toLocaleString()}`);
+    }
+    const stock = body.stock === undefined
+      ? (Number.isFinite(Number(product.stock)) ? Math.max(Number(product.stock), 0) : 100)
+      : Math.max(Number(body.stock) || 0, 0);
+    const listing = await StoreProductModel.create({
+      storeId: store._id,
+      partnerId,
+      productId: product._id,
+      supplierType: 'partner',
+      supplierId: product.supplierId,
+      supplierName: product.supplierName ?? '',
+      supplierNetPrice: Number(product.supplierNetPrice) || 0,
+      grossWholesalePrice: Number(product.price) || 0,
+      platformMargin: Number(product.platformMargin) || 0,
+      fulfilmentMode: 'supplier_drop_ship',
+      name: product.name,
+      image: product.img ?? '',
+      images: product.gallery ?? [],
+      media: product.media ?? [],
+      category: product.category ?? 'Essentials',
+      shortDesc: product.shortDesc ?? '',
+      description: product.desc ?? '',
+      retailPrice,
+      stock,
+      status: store.autoPublish === true && stock > 0 ? 'published' : 'draft',
+    });
+    await refreshStoreInStock(store._id).catch(() => null);
+    return publicProduct(listing.toObject());
   }
 
   async listReceipts(partnerId) {
@@ -412,9 +491,11 @@ export class StoreRepository {
     });
   }
 
-  async listPublicStores({ q, limit = 30, cursor = null } = {}) {
+  async listPublicStores({ q, state, city, limit = 30, cursor = null } = {}) {
     const size = Math.min(Math.max(Number(limit) || 30, 1), 50);
     const match = { status: 'published' };
+    const buyerState = text(state, 120).toLowerCase();
+    const buyerCity = text(city, 120).toLowerCase();
     const query = text(q, 120);
     if (query) {
       const regex = new RegExp(escapeRegex(query), 'i');
@@ -456,7 +537,30 @@ export class StoreRepository {
         },
       },
       { $match: { 'catalog.0': { $exists: true } } },
-      { $sort: { updatedAt: -1, _id: -1 } },
+      {
+        $addFields: {
+          proximityScore: {
+            $add: [
+              ...(buyerState ? [{
+                $cond: [
+                  { $eq: [{ $toLower: { $ifNull: ['$location.state', ''] } }, buyerState] },
+                  2,
+                  0,
+                ],
+              }] : []),
+              ...(buyerCity ? [{
+                $cond: [
+                  { $eq: [{ $toLower: { $ifNull: ['$location.city', ''] } }, buyerCity] },
+                  1,
+                  0,
+                ],
+              }] : []),
+              0,
+            ],
+          },
+        },
+      },
+      { $sort: { proximityScore: -1, updatedAt: -1, _id: -1 } },
       { $limit: size + 1 },
     ]);
 
@@ -512,14 +616,16 @@ export class StoreRepository {
     const productIds = [...new Set(products.map((product) => String(product.productId)))];
     const catalogProducts = productIds.length
       ? await ProductModel.find({ _id: { $in: productIds } })
-        .select('media img gallery status')
+        .select('media img gallery status approvalStatus')
         .lean()
         .catch(() => [])
       : [];
     const catalogMap = new Map(catalogProducts.map((product) => [String(product._id), product]));
     const visibleProducts = products.filter((product) => {
       const catalog = catalogMap.get(String(product.productId));
-      return !catalog || !['draft', 'inactive', 'archived'].includes(catalog.status);
+      if (!catalog) return true;
+      if (['draft', 'inactive', 'archived'].includes(catalog.status)) return false;
+      return catalog.approvalStatus === undefined || catalog.approvalStatus === 'approved';
     });
     const publicProps = publicStore(
       store,
@@ -592,9 +698,12 @@ export class StoreRepository {
     }).lean();
     if (!product) throw new NotFoundException('Product not found');
     const catalogProduct = product.productId
-      ? await ProductModel.findById(product.productId).select('media img gallery status').lean().catch(() => null)
+      ? await ProductModel.findById(product.productId).select('media img gallery status approvalStatus').lean().catch(() => null)
       : null;
     if (catalogProduct && ['draft', 'inactive', 'archived'].includes(catalogProduct.status)) {
+      throw new NotFoundException('Product not found');
+    }
+    if (catalogProduct && catalogProduct.approvalStatus && catalogProduct.approvalStatus !== 'approved') {
       throw new NotFoundException('Product not found');
     }
     return {

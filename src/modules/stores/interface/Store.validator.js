@@ -4,8 +4,16 @@ const text = (max) => z.string().trim().max(max).optional();
 
 export const StoreListQuerySchema = z.object({
   q: z.string().trim().max(120).optional(),
+  state: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(120).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional().default(30),
   cursor: z.string().trim().max(500).optional(),
+});
+
+export const StorePartnerListingSchema = z.object({
+  productId: z.string().trim().regex(/^[a-fA-F0-9]{24}$/, 'Invalid product'),
+  retailPrice: z.coerce.number().min(0.01).max(100000000),
+  stock: z.coerce.number().int().min(0).max(1000000).optional(),
 });
 
 export const StoreUpdateSchema = z.object({

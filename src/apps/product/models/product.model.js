@@ -119,13 +119,73 @@ const productPricingSchema = new mongoose.Schema(
     { _id: false },
 );
 
+const productLocationSchema = new mongoose.Schema(
+    {
+        country: { type: String, trim: true, default: 'Nigeria' },
+        state: { type: String, trim: true, default: '' },
+        city: { type: String, trim: true, default: '' },
+        area: { type: String, trim: true, default: '' },
+        lat: { type: Number, default: null },
+        lng: { type: Number, default: null },
+    },
+    { _id: false },
+);
+
 /* Schema
  * Catalog products. `price` remains the single checkout price so legacy
  * orders and wallet debits are untouched; the extra commerce fields are
  * optional and are only used to present a richer shop.
+ *
+ * `supplierType` separates MarketSpase-owned catalog rows from partner
+ * submissions. Partner rows stay invisible until an admin approves them.
+ * `supplierNetPrice` is the partner's net payout; `price` and
+ * `partnerPrice` hold the computed gross wholesale price.
  */
 const productSchema = mongoose.Schema(
     {
+        supplierType: {
+            type: String,
+            enum: ['platform', 'partner'],
+            default: 'platform',
+            index: true,
+        },
+        supplierId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'partner',
+            default: null,
+            index: true,
+        },
+        supplierName: {
+            type: String,
+            trim: true,
+            default: '',
+        },
+        approvalStatus: {
+            type: String,
+            enum: ['draft', 'pending', 'approved', 'rejected', 'suspended'],
+            default: 'approved',
+            index: true,
+        },
+        submittedAt: { type: Date, default: null },
+        reviewedAt: { type: Date, default: null },
+        reviewedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'partner',
+            default: null,
+        },
+        rejectionReason: { type: String, trim: true, default: '' },
+        approvedAt: { type: Date, default: null },
+        supplierNetPrice: { type: Number, min: 0, default: 0 },
+        platformMarginRate: { type: Number, min: 0, max: 1, default: 0.15 },
+        platformMargin: { type: Number, min: 0, default: 0 },
+        supplierPricing: { type: mongoose.Schema.Types.Mixed, default: null },
+        fulfilmentMode: {
+            type: String,
+            enum: ['platform', 'supplier_drop_ship'],
+            default: 'platform',
+        },
+        location: { type: productLocationSchema, default: null },
+        deliveryStates: { type: [String], default: [] },
         sku: {
             type: String,
             trim: true,
@@ -249,6 +309,9 @@ const productSchema = mongoose.Schema(
 )
 
 productSchema.index({ status: 1, sortOrder: 1, createdAt: -1 });
+productSchema.index({ approvalStatus: 1, status: 1, supplierType: 1 });
+productSchema.index({ supplierId: 1, approvalStatus: 1, createdAt: -1 });
+productSchema.index({ 'location.state': 1, 'location.city': 1 });
 
 /* Model */
 export const ProductModel = mongoose.model('Product', productSchema);
@@ -313,6 +376,19 @@ const CartSchema = new mongoose.Schema({
             retailPrice: { type: Number, min: 0, default: 0 },
             // True when checkout decremented numeric stock for this line.
             stockTracked: { type: Boolean, default: false },
+            supplierType: {
+                type: String,
+                enum: ['platform', 'partner'],
+                default: 'platform',
+            },
+            supplierId: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'partner',
+                default: null,
+            },
+            supplierNetPrice: { type: Number, min: 0, default: 0 },
+            platformMargin: { type: Number, min: 0, default: 0 },
+            commissionAmount: { type: Number, min: 0, default: 0 },
         }  
     ],  
     partner: {  
@@ -340,6 +416,42 @@ const CartSchema = new mongoose.Schema({
         type: String,  
         default: 'Pending' 
     },
+    supplierType: {
+        type: String,
+        enum: ['platform', 'partner'],
+        default: 'platform',
+        index: true,
+    },
+    supplierId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'partner',
+        default: null,
+        index: true,
+    },
+    supplierAmount: { type: Number, min: 0, default: 0 },
+    platformMarginAmount: { type: Number, min: 0, default: 0 },
+    commissionAmount: { type: Number, min: 0, default: 0 },
+    escrow: {
+        status: {
+            type: String,
+            enum: ['none', 'held', 'released', 'refunded'],
+            default: 'none',
+            index: true,
+        },
+        amount: { type: Number, min: 0, default: 0 },
+        heldAt: { type: Date, default: null },
+        releasedAt: { type: Date, default: null },
+        refundedAt: { type: Date, default: null },
+        note: { type: String, trim: true, default: '' },
+    },
+    supplierFulfilment: {
+        courier: { type: String, trim: true, default: '' },
+        trackingNumber: { type: String, trim: true, default: '' },
+        trackingUrl: { type: String, trim: true, default: '' },
+        note: { type: String, trim: true, default: '' },
+        shippedAt: { type: Date, default: null },
+        deliveredAt: { type: Date, default: null },
+    },
     decidedAt: { type: Date, default: null },
     fulfilledAt: { type: Date, default: null },
     cancelledAt: { type: Date, default: null },
@@ -354,6 +466,8 @@ const CartSchema = new mongoose.Schema({
 
 // Admin queue leg (status-filtered, oldest-first).
 CartSchema.index({ orderStatus: 1, createdAt: 1 });  
+CartSchema.index({ supplierId: 1, orderStatus: 1, createdAt: -1 });
+CartSchema.index({ 'escrow.status': 1, createdAt: 1 });
 
 /* Model */  
 export const CartModel = mongoose.model('Cart', CartSchema);

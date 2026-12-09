@@ -18,6 +18,21 @@ import {
     publishProduct,
     uploadProductMedia,
     deleteProductMedia,
+    listMyPartnerProducts,
+    listPartnerProductManagement,
+    deletePartnerProduct,
+    deleteProduct,
+    createPartnerProduct,
+    updatePartnerProduct,
+    submitPartnerProduct,
+    listPartnerSubmissions,
+    approvePartnerProduct,
+    rejectPartnerProduct,
+    suspendPartnerProduct,
+    uploadPartnerProductMedia,
+    deletePartnerProductMedia,
+    listSupplierOrders,
+    supplierFulfilOrder,
 } from '../controllers/product.controller.js'
 import { productMediaUpload } from './ProductMedia.upload.js';
 const ProductRouter = express.Router();
@@ -98,6 +113,24 @@ ProductRouter.get('/orders', requireAuth, requireRole('admin'), listOrdersForAdm
 ProductRouter.patch('/orders/:id', requireAuth, requireRole('admin'), decideOrder);
 // Admin catalog rows include cost and commission fields
 ProductRouter.get('/admin/list', requireAuth, requireRole('admin'), listProductsForAdmin);
+// Admin partner-submission approval queue
+ProductRouter.get('/admin/submissions', requireAuth, requireRole('admin'), listPartnerSubmissions);
+ProductRouter.post('/admin/:id/approve', requireAuth, requireRole('admin'), approvePartnerProduct);
+ProductRouter.post('/admin/:id/reject', requireAuth, requireRole('admin'), rejectPartnerProduct);
+ProductRouter.post('/admin/:id/suspend', requireAuth, requireRole('admin'), suspendPartnerProduct);
+ProductRouter.delete('/admin/:id', requireAuth, requireRole('admin'), deleteProduct);
+// Partner supplier workspace
+ProductRouter.get('/partner/mine', requireAuth, listMyPartnerProducts);
+ProductRouter.get('/partner/manage', requireAuth, listPartnerProductManagement);
+ProductRouter.post('/partner', requireAuth, createPartnerProduct);
+ProductRouter.patch('/partner/:id', requireAuth, updatePartnerProduct);
+ProductRouter.delete('/partner/:id', requireAuth, deletePartnerProduct);
+ProductRouter.post('/partner/:id/submit', requireAuth, submitPartnerProduct);
+ProductRouter.post('/partner/:id/media', requireAuth, productMediaUpload.single('file'), uploadPartnerProductMedia);
+ProductRouter.delete('/partner/:id/media/:mediaId', requireAuth, deletePartnerProductMedia);
+// Supplier order queue and fulfilment
+ProductRouter.get('/supplier/orders', requireAuth, listSupplierOrders);
+ProductRouter.post('/supplier/orders/:id/fulfil', requireAuth, supplierFulfilOrder);
 // Partner-only resale catalog
 ProductRouter.get('/resale/catalog', requireAuth, listResaleProducts);
 // Admin product catalog (role-gated; updates are whitelisted)
