@@ -13,6 +13,11 @@ from three sources:
 
 - MarketSpase is an AI-based, product-backed online business. The platform brings
   the interest; Ora plans and prepares; the member approves the next move.
+- Business model: MarketSpase combines a product marketplace and partner
+  storefronts with supplier drop-shipping, supported by a network-marketing
+  commission model tied to product activity. Drop-shipping applies to approved
+  partner-supplied products; MarketSpase-owned products and store stock use
+  other fulfilment paths.
 - A fuller alternative is available for prospects who ask for more detail:
   MarketSpase is a digital network marketing platform powered by AI that helps
   people turn time already spent online into a real, product-backed business.

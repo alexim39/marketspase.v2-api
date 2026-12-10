@@ -35,6 +35,16 @@ test('platform knowledge offers one short and one fuller explanation', () => {
   assert.match(facts, /Do not use both explanations in one reply/);
 });
 
+test('platform knowledge carries the approved hybrid business-model definition', () => {
+  const facts = formatPlatformKnowledge();
+  assert.ok(facts.includes(
+    'MarketSpase combines a product marketplace and partner storefronts with supplier drop-shipping, '
+    + 'supported by a network-marketing commission model tied to product activity.',
+  ));
+  assert.match(facts, /drop-shipping is not the entire business/i);
+  assert.match(facts, /MarketSpase-owned products and store stock use other fulfilment paths/i);
+});
+
 test('platform knowledge carries the offer, activation, member journey and costs', () => {
   const facts = formatPlatformKnowledge();
   assert.match(facts, /AI-based, product-backed online business/);

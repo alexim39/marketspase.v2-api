@@ -77,6 +77,11 @@ The source of truth is `src/modules/ora/domain/Ora.capabilities.js`.
 
 ## Commerce policies Ora must state consistently
 
+- Approved business-model definition: **MarketSpase combines a product
+  marketplace and partner storefronts with supplier drop-shipping, supported by
+  a network-marketing commission model tied to product activity.** Drop-shipping
+  applies to approved partner-supplied products; platform-owned products and
+  store stock use other fulfilment paths.
 - Store sales earn **reseller margin only**; they do not create team/upline
   commission.
 - New store orders use `paymentFeePolicy: platform`: MarketSpase absorbs actual
