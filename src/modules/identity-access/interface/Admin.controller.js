@@ -1,5 +1,10 @@
 import { asyncHandler } from '../../../shared/http/asyncHandler.js';
 import { recordAudit } from '../../audit/index.js';
+import {
+  notifySupplierListingImpact,
+  notifySupplierRestored,
+  notifySupplierSuspended,
+} from '../../notifications/application/CommerceNotifications.js';
 
 /** Admin console adapters — all routes behind requireAuth + requireRole('admin'). */
 export const makeAdminController = ({ setRole, listPartners, setSuspend, platformStats, signOut, resetOnBehalf, erase, member360, reassignUpline }) => ({
@@ -47,8 +52,23 @@ export const makeAdminController = ({ setRole, listPartners, setSuspend, platfor
       targetId: params.partnerId,
       detail: { username: data?.username ?? null, reason: body.reason ?? null },
     });
+    const eventKey = `${params.partnerId}:${data?.suspendedAt ?? new Date().toISOString()}`;
+    if (data?.suspended) {
+      void notifySupplierSuspended({
+        supplierId: params.partnerId,
+        reason: body.reason ?? '',
+        eventKey,
+      });
+      void notifySupplierListingImpact({
+        supplierId: params.partnerId,
+        supplierName: data?.username ?? '',
+        eventKey,
+      });
+    } else {
+      void notifySupplierRestored({ supplierId: params.partnerId, eventKey });
+    }
     res.status(200).json({
-      message: data?.suspended ? 'Account reactivated successfully' : 'Account suspended successfully',
+      message: data?.suspended ? 'Account suspended successfully' : 'Account reactivated successfully',
       data,
       success: true,
     });

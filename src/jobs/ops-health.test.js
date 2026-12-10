@@ -146,6 +146,70 @@ test('slow query spikes alert at the configured threshold', () => {
   assert.equal(critical.status, 'critical');
 });
 
+test('commerce integrity counts raise the expected alerts', () => {
+  const report = evaluateOpsHealth({
+    commerce: {
+      productEscrow: { held: 60, heldMissingReleaseAt: 2, heldMissingAmount: 1, heldOverdue: 1 },
+      storeEscrow: { deliveredHeldMissingReleaseAt: 1, deliveredHeldOverdue: 4 },
+      orders: {
+        missingStoreOrderProductRefs: 1,
+        missingProductOrderProductRefs: 1,
+        missingStoreListingProductRefs: 0,
+        zeroMarginStoreOrders: 2,
+        splitCheckoutPartialFailures24h: 1,
+      },
+      listings: { stockOverhangProducts: 2, invalidPublishedListings: 1, paused: 3, publishedZeroStock: 0 },
+      suppliers: { suspendedWithLiveProducts: 1 },
+      ledger: { invalidTypes: 1 },
+    },
+    jobs: [
+      { job: 'product-escrow-release', lastSummary: { failed: 1 }, lastOk: true, stale: false, neverRan: false },
+      { job: 'store-escrow-release', lastSummary: { failed: 2 }, lastOk: true, stale: false, neverRan: false },
+    ],
+  });
+
+  const found = codes(report);
+  assert.ok(found.includes('PRODUCT_ESCROW_HELD'));
+  assert.ok(found.includes('ESCROW_MISSING_RELEASE'));
+  assert.ok(found.includes('ESCROW_MISSING_AMOUNT'));
+  assert.ok(found.includes('ESCROW_OVERDUE'));
+  assert.ok(found.includes('INVALID_ESCROW_LEDGER'));
+  assert.ok(found.includes('ESCROW_RELEASE_FAILURES'));
+  assert.ok(found.includes('STOCK_OVERHANG'));
+  assert.ok(found.includes('INVALID_PUBLISHED_LISTINGS'));
+  assert.ok(found.includes('SUSPENDED_SUPPLIER_PRODUCTS'));
+  assert.ok(found.includes('MISSING_PRODUCT_REFS'));
+  assert.ok(found.includes('ZERO_MARGIN_ORDERS'));
+  assert.ok(found.includes('SPLIT_CHECKOUT_PARTIAL_FAILURES'));
+  assert.equal(report.metrics.commerce.escrowReleaseFailures, 3);
+  assert.equal(report.metrics.commerce.escrowMissingRelease, 3);
+  assert.equal(report.metrics.commerce.escrowOverdue, 5);
+});
+
+test('a clean commerce snapshot adds no alerts', () => {
+  const report = evaluateOpsHealth({
+    commerce: {
+      productEscrow: { held: 0, heldMissingReleaseAt: 0, heldOverdue: 0 },
+      storeEscrow: { deliveredHeldMissingReleaseAt: 0, deliveredHeldOverdue: 0 },
+      orders: {
+        missingStoreOrderProductRefs: 0,
+        missingProductOrderProductRefs: 0,
+        missingStoreListingProductRefs: 0,
+        zeroMarginStoreOrders: 0,
+        splitCheckoutPartialFailures24h: 0,
+      },
+      listings: { stockOverhangProducts: 0, invalidPublishedListings: 0 },
+      suppliers: { suspendedWithLiveProducts: 0 },
+      ledger: { invalidTypes: 0 },
+    },
+    jobs: [
+      { job: 'product-escrow-release', lastSummary: { failed: 0 }, lastOk: true, stale: false, neverRan: false },
+    ],
+  });
+  assert.deepEqual(report.alerts, []);
+  assert.equal(report.metrics.commerce.productEscrowHeld, 0);
+});
+
 test('thresholds can be tuned through env names', () => {
   const thresholds = opsThresholds({
     OPS_OUTBOX_PENDING_WARN: '10',

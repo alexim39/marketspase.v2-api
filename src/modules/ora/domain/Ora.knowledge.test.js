@@ -55,6 +55,23 @@ test('platform knowledge carries the offer, activation, member journey and costs
   assert.doesNotMatch(facts, /Diamond Project/);
 });
 
+test('platform knowledge explains store fee policy, split checkout and escrow windows', () => {
+  const facts = formatPlatformKnowledge();
+  assert.match(facts, /absorbs the actual Paystack fee variance/i);
+  assert.match(facts, /quoted reseller margin is protected/i);
+  assert.match(facts, /split into one order per supplier group/i);
+  assert.match(facts, /delivery is charged per group/i);
+  assert.match(facts, /after delivery plus the return window/i);
+  assert.match(facts, /supplier payout is released after the buyer-protection window/i);
+});
+
+test('platform knowledge keeps wholesale stock non-commissionable', () => {
+  const facts = formatPlatformKnowledge();
+  assert.match(facts, /wholesale\/resale stock purchases are trade capital/i);
+  assert.match(facts, /not commissionable by default/i);
+  assert.match(facts, /personal purchases remain commissionable/i);
+});
+
 test('activation plan facts are non-negotiable and cannot collapse to one plan', () => {
   const facts = formatPlatformKnowledge();
   assert.match(facts, /ACTIVATION PLANS — EXACTLY TWO \(NON-NEGOTIABLE\)/);

@@ -10,6 +10,7 @@ import { partnerCapabilities } from '../../identity-access/domain/PartnerCapabil
 import {
   StoreInventoryModel,
   StoreModel,
+  StoreOrderModel,
   StoreProductModel,
   StoreStockLedgerModel,
 } from './Store.models.js';
@@ -39,6 +40,28 @@ const decodeStoreCursor = (cursor) => {
 const labelOf = (partner) => (
   [partner?.name, partner?.surname].filter(Boolean).join(' ') || partner?.username || 'Partner'
 );
+
+const canSupply = (partner) => partnerCapabilities(partner).canSupplyProducts;
+const canRunStore = (partner) => partnerCapabilities(partner).canOpenStore;
+
+const activeSupplierIds = async (products = []) => {
+  const ids = [...new Set(
+    products
+      .filter((product) => product?.supplierType === 'partner' && product?.supplierId)
+      .map((product) => String(product.supplierId)),
+  )];
+  if (ids.length === 0) return new Set();
+  const suppliers = await PartnersModel.find({ _id: { $in: ids } })
+    .select('accountState kycStatus suspendedAt')
+    .lean();
+  return new Set(suppliers.filter(canSupply).map((supplier) => String(supplier._id)));
+};
+
+const visibleBySupplier = (product, supplierIds) => {
+  if (product?.supplierType !== 'partner') return true;
+  if (!product?.supplierId) return false;
+  return supplierIds.has(String(product.supplierId));
+};
 
 const legacyProductMedia = (product = {}) => {
   const urls = [product.image, ...(product.images ?? [])]
@@ -273,14 +296,40 @@ export class StoreRepository {
       }
       fields.retailPrice = money(price);
     }
+    if (body.stock !== undefined) {
+      if (product.supplierType !== 'partner') {
+        throw new ValidationException('Stock for MarketSpase-owned listings is managed by stock receipts');
+      }
+      fields.stock = Math.max(Math.floor(Number(body.stock) || 0), 0);
+    }
     if (body.status !== undefined) {
       if (!['draft', 'published', 'paused'].includes(body.status)) {
         throw new ValidationException('Invalid listing status');
       }
-      if (body.status === 'published' && Number(product.stock) <= 0) {
+      if (body.status === 'published' && Number(fields.stock ?? product.stock) <= 0) {
         throw new ConflictException('Add stock before publishing this listing');
       }
       fields.status = body.status;
+    }
+
+    const wantsLive = body.status === 'published' || body.retailPrice !== undefined;
+    if (wantsLive && product.supplierType === 'partner' && product.productId) {
+      const catalog = await ProductModel.findById(product.productId)
+        .select('status approvalStatus pricing supplierPricing retailPrice')
+        .lean()
+        .catch(() => null);
+      if (!catalog || catalog.status !== 'active'
+        || (catalog.approvalStatus && catalog.approvalStatus !== 'approved')) {
+        throw new ConflictException('This product is no longer approved for resale');
+      }
+      const floor = Number(catalog.pricing?.minimumRetailPrice)
+        || Number(catalog.supplierPricing?.minimumRetailPrice)
+        || Number(catalog.retailPrice)
+        || 0;
+      const nextRetail = Number(fields.retailPrice ?? product.retailPrice) || 0;
+      if (floor > 0 && nextRetail < floor) {
+        throw new ValidationException(`Retail price must be at least ₦${floor.toLocaleString()}`);
+      }
     }
 
     if (Object.keys(fields).length === 0) {
@@ -293,6 +342,26 @@ export class StoreRepository {
     ).lean();
     await refreshStoreInStock(product.storeId).catch(() => null);
     return publicProduct(updated);
+  }
+
+  /** Remove a dead drop-ship listing without touching anyone's inventory. */
+  async deleteProduct(partnerId, productId) {
+    if (!hasId(productId)) throw new ValidationException('Invalid store product');
+    const product = await StoreProductModel.findOne({ _id: productId, partnerId }).lean();
+    if (!product) throw new NotFoundException('Store product not found');
+    if (product.supplierType !== 'partner') {
+      throw new ValidationException('MarketSpase-owned listings cannot be deleted; pause the listing instead');
+    }
+    const activeOrder = await StoreOrderModel.exists({
+      'items.storeProductId': product._id,
+      status: { $nin: ['delivered', 'cancelled', 'refunded'] },
+    });
+    if (activeOrder) {
+      throw new ConflictException('This listing has an active store order and cannot be removed yet');
+    }
+    await StoreProductModel.deleteOne({ _id: product._id });
+    await refreshStoreInStock(product.storeId).catch(() => null);
+    return { id: String(product._id) };
   }
 
   /**
@@ -312,6 +381,14 @@ export class StoreRepository {
       fulfilmentMode: 'supplier_drop_ship',
     }).lean();
     if (!product) throw new NotFoundException('Approved partner product not found');
+    const supplier = product.supplierId
+      ? await PartnersModel.findById(product.supplierId)
+        .select('accountState kycStatus suspendedAt')
+        .lean()
+      : null;
+    if (!supplier || !canSupply(supplier)) {
+      throw new NotFoundException('Approved partner product not found');
+    }
     const existing = await StoreProductModel.findOne({
       storeId: store._id,
       productId: product._id,
@@ -515,6 +592,29 @@ export class StoreRepository {
       { $match: match },
       {
         $lookup: {
+          from: PartnersModel.collection.name,
+          let: { ownerId: '$partnerId' },
+          pipeline: [
+            { $match: { $expr: { $eq: ['$_id', '$$ownerId'] } } },
+            { $project: { accountState: 1, kycStatus: 1, suspendedAt: 1 } },
+          ],
+          as: 'owner',
+        },
+      },
+      {
+        $match: {
+          'owner.0': { $exists: true },
+          $expr: {
+            $and: [
+              { $eq: [{ $ifNull: [{ $arrayElemAt: ['$owner.suspendedAt', 0] }, null] }, null] },
+              { $ne: [{ $ifNull: [{ $arrayElemAt: ['$owner.accountState', 0] }, 'partner'] }, 'member'] },
+              { $eq: [{ $ifNull: [{ $arrayElemAt: ['$owner.kycStatus', 0] }, 'verified'] }, 'verified'] },
+            ],
+          },
+        },
+      },
+      {
+        $lookup: {
           from: StoreProductModel.collection.name,
           let: { storeId: '$_id' },
           pipeline: [
@@ -608,24 +708,29 @@ export class StoreRepository {
           'aboutStory', 'achievements', 'inviteNote', 'opportunityPoints',
           'videoTestimonialUrl', 'displayPhone', 'displayEmail', 'locationDisplay',
           'whatsappCtaText', 'testimonial', 'jobTitle', 'bio',
-          'whatsappGroupLink', 'whatsappChatLink',
+          'whatsappGroupLink', 'whatsappChatLink', 'accountState', 'kycStatus', 'suspendedAt',
         ].join(' '))
         .lean()
         .catch(() => null),
     ]);
+    if (!partner || !canRunStore(partner)) {
+      throw new NotFoundException('Store not found');
+    }
     const productIds = [...new Set(products.map((product) => String(product.productId)))];
     const catalogProducts = productIds.length
       ? await ProductModel.find({ _id: { $in: productIds } })
-        .select('media img gallery status approvalStatus')
+        .select('media img gallery status approvalStatus supplierType supplierId')
         .lean()
         .catch(() => [])
       : [];
+    const supplierIds = await activeSupplierIds(catalogProducts);
     const catalogMap = new Map(catalogProducts.map((product) => [String(product._id), product]));
     const visibleProducts = products.filter((product) => {
       const catalog = catalogMap.get(String(product.productId));
       if (!catalog) return true;
       if (['draft', 'inactive', 'archived'].includes(catalog.status)) return false;
-      return catalog.approvalStatus === undefined || catalog.approvalStatus === 'approved';
+      if (catalog.approvalStatus && catalog.approvalStatus !== 'approved') return false;
+      return visibleBySupplier(catalog, supplierIds);
     });
     const publicProps = publicStore(
       store,
@@ -691,6 +796,11 @@ export class StoreRepository {
       }
     }
     if (!store) throw new NotFoundException('Store not found');
+    const owner = await PartnersModel.findById(store.partnerId)
+      .select('accountState kycStatus suspendedAt')
+      .lean()
+      .catch(() => null);
+    if (!owner || !canRunStore(owner)) throw new NotFoundException('Store not found');
     const product = await StoreProductModel.findOne({
       _id: productId,
       storeId: store._id,
@@ -698,13 +808,27 @@ export class StoreRepository {
     }).lean();
     if (!product) throw new NotFoundException('Product not found');
     const catalogProduct = product.productId
-      ? await ProductModel.findById(product.productId).select('media img gallery status approvalStatus').lean().catch(() => null)
+      ? await ProductModel.findById(product.productId)
+        .select('media img gallery status approvalStatus supplierType supplierId')
+        .lean()
+        .catch(() => null)
       : null;
     if (catalogProduct && ['draft', 'inactive', 'archived'].includes(catalogProduct.status)) {
       throw new NotFoundException('Product not found');
     }
     if (catalogProduct && catalogProduct.approvalStatus && catalogProduct.approvalStatus !== 'approved') {
       throw new NotFoundException('Product not found');
+    }
+    if (catalogProduct?.supplierType === 'partner') {
+      const supplier = catalogProduct.supplierId
+        ? await PartnersModel.findById(catalogProduct.supplierId)
+          .select('accountState kycStatus suspendedAt')
+          .lean()
+          .catch(() => null)
+        : null;
+      if (!supplier || !canSupply(supplier)) {
+        throw new NotFoundException('Product not found');
+      }
     }
     return {
       store: publicStore(store, 0, []),

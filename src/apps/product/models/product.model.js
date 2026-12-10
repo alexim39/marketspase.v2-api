@@ -175,6 +175,12 @@ const productSchema = mongoose.Schema(
         },
         rejectionReason: { type: String, trim: true, default: '' },
         approvedAt: { type: Date, default: null },
+        deletedAt: { type: Date, default: null, index: true },
+        deletedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'partner',
+            default: null,
+        },
         supplierNetPrice: { type: Number, min: 0, default: 0 },
         platformMarginRate: { type: Number, min: 0, max: 1, default: 0.15 },
         platformMargin: { type: Number, min: 0, default: 0 },
@@ -440,6 +446,7 @@ const CartSchema = new mongoose.Schema({
         },
         amount: { type: Number, min: 0, default: 0 },
         heldAt: { type: Date, default: null },
+        releaseAt: { type: Date, default: null, index: true },
         releasedAt: { type: Date, default: null },
         refundedAt: { type: Date, default: null },
         note: { type: String, trim: true, default: '' },
@@ -468,6 +475,7 @@ const CartSchema = new mongoose.Schema({
 CartSchema.index({ orderStatus: 1, createdAt: 1 });  
 CartSchema.index({ supplierId: 1, orderStatus: 1, createdAt: -1 });
 CartSchema.index({ 'escrow.status': 1, createdAt: 1 });
+CartSchema.index({ supplierType: 1, orderStatus: 1, 'escrow.status': 1, 'escrow.releaseAt': 1 });
 
 /* Model */  
 export const CartModel = mongoose.model('Cart', CartSchema);

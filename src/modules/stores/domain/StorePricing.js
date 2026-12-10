@@ -52,6 +52,36 @@ export const newStoreOrderNumber = (now = new Date()) => {
   return `MS-${stamp}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 };
 
+/**
+ * Store partner margin after payment settlement.
+ * - `platform`: the platform absorbs actual Paystack fee variance; the quoted
+ *   partner margin is preserved.
+ * - `partner`: legacy behaviour where the partner margin absorbs the fee.
+ */
+export const partnerPendingKoboFor = ({
+  paymentFeePolicy = 'partner',
+  totalKobo = 0,
+  serviceFeeKobo = 0,
+  paymentFeeKobo = 0,
+  supplierAmountKobo = 0,
+  platformMarginKobo = 0,
+  quotedPartnerKobo = 0,
+} = {}) => {
+  if (paymentFeePolicy === 'platform') {
+    return Math.max(Math.round(Number(quotedPartnerKobo) || 0), 0);
+  }
+  return Math.max(
+    Math.round(
+      (Number(totalKobo) || 0)
+      - (Number(serviceFeeKobo) || 0)
+      - (Number(paymentFeeKobo) || 0)
+      - (Number(supplierAmountKobo) || 0)
+      - (Number(platformMarginKobo) || 0),
+    ),
+    0,
+  );
+};
+
 export const storePricing = ({ merchandiseKobo, deliveryKobo = 0, percent = storeServiceFeePercent() }) => {
   const merchandise = Math.max(Math.round(Number(merchandiseKobo) || 0), 0);
   const delivery = Math.max(Math.round(Number(deliveryKobo) || 0), 0);

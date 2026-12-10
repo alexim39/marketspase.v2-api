@@ -18,6 +18,7 @@ export const partnerCapabilities = (partner = {}) => {
       canFundCampaign: false,
       canOpenStore: false,
       canBuyResale: false,
+      canSupplyProducts: false,
       canReceiveCommissions: false,
       canUsePartnerWorkspace: false,
     };
@@ -41,6 +42,8 @@ export const partnerCapabilities = (partner = {}) => {
     canFundCampaign: activePartner && kycVerified,
     canOpenStore: activePartner && kycVerified,
     canBuyResale: activePartner && kycVerified,
+    /** Supply partner products and have those products visible in catalogs. */
+    canSupplyProducts: activePartner && kycVerified,
     canReceiveCommissions: activePartner && kycVerified,
     /** Messaging, community and learning are open to unactivated members. */
     canUsePartnerWorkspace: !suspended,

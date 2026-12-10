@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { storePricing, toKobo, fromKobo, storeServiceFeePercent } from './StorePricing.js';
+import { partnerPendingKoboFor, storePricing, toKobo, fromKobo, storeServiceFeePercent } from './StorePricing.js';
 
 test('store pricing keeps delivery pass-through and takes 2% of merchandise', () => {
   const out = storePricing({ merchandiseKobo: 5000000, deliveryKobo: 150000, percent: 2 });
@@ -15,6 +15,31 @@ test('store pricing never lets delivery affect the service fee', () => {
   const withDelivery = storePricing({ merchandiseKobo: 100000, deliveryKobo: 900000, percent: 2 });
   const withoutDelivery = storePricing({ merchandiseKobo: 100000, deliveryKobo: 0, percent: 2 });
   assert.equal(withDelivery.serviceFeeKobo, withoutDelivery.serviceFeeKobo);
+});
+
+test('platform fee policy preserves the quoted partner margin', () => {
+  const out = partnerPendingKoboFor({
+    paymentFeePolicy: 'platform',
+    totalKobo: 5150000,
+    serviceFeeKobo: 100000,
+    paymentFeeKobo: 50000,
+    supplierAmountKobo: 3000000,
+    platformMarginKobo: 1500000,
+    quotedPartnerKobo: 2050000,
+  });
+  assert.equal(out, 2050000);
+});
+
+test('legacy fee policy still lets the partner margin absorb payment fee', () => {
+  const out = partnerPendingKoboFor({
+    paymentFeePolicy: 'partner',
+    totalKobo: 5150000,
+    serviceFeeKobo: 100000,
+    paymentFeeKobo: 50000,
+    supplierAmountKobo: 3000000,
+    platformMarginKobo: 1500000,
+  });
+  assert.equal(out, 500000);
 });
 
 test('kobo conversion rounds to the nearest kobo', () => {

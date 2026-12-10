@@ -4,7 +4,12 @@ import {
   SIGNATURE_STARTER_PRODUCT,
   UPGRADE_HANDLING_FEE_NGN,
 } from '../../onboarding/domain/StarterProduct.js';
-import { storeServiceFeePercent } from '../../stores/domain/StorePricing.js';
+import { storeEscrowHoldDays, storeServiceFeePercent } from '../../stores/domain/StorePricing.js';
+
+const productEscrowHoldDays = () => {
+  const value = Number(process.env.PRODUCT_ESCROW_HOLD_DAYS ?? 7);
+  return Math.min(Math.max(Number.isFinite(value) ? Math.round(value) : 7, 0), 60);
+};
 
 /**
  * Canonical, partner-facing MarketSpase knowledge. One source of truth for
@@ -27,6 +32,8 @@ export const formatPlatformKnowledge = () => {
   const signatureMentor = naira(MENTOR_BONUS_AMOUNT);
   const handling = naira(UPGRADE_HANDLING_FEE_NGN);
   const fee = Number(storeServiceFeePercent()).toFixed(0);
+  const storeEscrowDays = storeEscrowHoldDays();
+  const productEscrowDays = productEscrowHoldDays();
 
   return `MARKETSPASE — AUTHORITATIVE FACTS
 Brand: ${MARKETSPASE_NAME}. Never use a former, legacy or alternative platform name.
@@ -43,10 +50,10 @@ Member vs partner: a new account is a member. Activation makes the member a part
 Journey: create a free account and verify email → explore as a member → complete KYC and activate → get connected to a mentor → learn the core training → follow the daily plan → optionally open a store → earn and withdraw.
 Daily rhythm: Ora prepares up to three priorities and one momentum item. The member approves, edits or skips. The human conversations, training, using the product and supporting the team remain the member's work.
 Training: Initial Planning Orientation (IPO), Quick Start Guide (QSG), Standard Method of Operation (SMO), and Leadership/Self Development.
-Earnings: resale margin; store sales; activation commissions; product-order commissions; the mentor bonus (${essentialMentor} on an Essential activation, ${signatureMentor} on a Signature activation, and a Signature mentor earns at least ${signatureMentor} on every activation they mentor); and deeper commission levels as rank rises. Signing up alone, recruiting alone, training alone, campaign spend, deposits and withdrawals do not pay.
-Costs: the activation plan (from ${essentialPrice}); optional resale stock; a ${fee}% store service fee on merchandise plus payment processing; courier cost; the delivery fee the partner sets; and withdrawals to a Nigerian bank account.
-Store: a partner buys resale stock at partner price, sets the retail price and fulfils orders. Store earnings reach the wallet about 7 days after delivery. The partner covers the actual courier cost. Team commissions do not apply to store sales.
-Partner products: an activated, KYC-verified partner can upload a product from Products → Sell a product. Admin must approve it before it appears in the catalog or resale market. The supplier sets the price they must receive and the price reselling partners should charge; MarketSpase adds its margin and fees. The supplier ships directly to the buyer or the reseller's customer. Payment is held in escrow and released after fulfilment. Nearby products are shown first by area, city and state. Store sales pay resale margin, not team commission.
+Earnings: resale margin; store sales; activation commissions; product-order commissions; the mentor bonus (${essentialMentor} on an Essential activation, ${signatureMentor} on a Signature activation, and a Signature mentor earns at least ${signatureMentor} on every activation they mentor); and deeper commission levels as rank rises. Wholesale/resale stock purchases are trade capital and are not commissionable by default; personal purchases remain commissionable. Signing up alone, recruiting alone, training alone, campaign spend, deposits and withdrawals do not pay.
+Costs: the activation plan (from ${essentialPrice}); optional resale stock; a ${fee}% store service fee on merchandise; courier cost; the delivery fee the partner sets; and withdrawals to a Nigerian bank account. On new store orders MarketSpase absorbs the actual Paystack fee variance, so the quoted reseller margin is protected.
+Store: a partner buys resale stock at partner price, sets the retail price and fulfils orders. Store earnings reach the wallet after delivery plus the return window (currently ${storeEscrowDays} days; configuration may change). The partner covers the actual courier cost. Store sales earn reseller margin only, never team or upline commission. If a cart has products from more than one supplier, checkout is split into one order per supplier group and delivery is charged per group.
+Partner products: an activated, KYC-verified partner can upload a product from Products → Sell a product. Admin must approve it before it appears in the catalog or resale market. The supplier sets the price they must receive and the price reselling partners should charge; MarketSpase adds its margin and fees. The supplier ships directly to the buyer or the reseller's customer. Payment is held in escrow and the supplier payout is released after the buyer-protection window (currently ${productEscrowDays} days after fulfilment; configuration may change). Nearby products are shown first by area, city and state. Store sales pay resale margin, not team commission.
 Ranks: Partner (1 commission level), Builder (2), Leader (3), Ambassador (5). Progression is checked automatically against the requirements, and the Journey page shows exactly what is missing. Never promise a specific date, income or promotion.
 Compliance: no income guarantees; no "passive income" or "money while you sleep"; no get-rich-quick claims; no pressure, countdowns or "last chance"; only contact people who opted in; nothing sends without the member's approval.`;
 };

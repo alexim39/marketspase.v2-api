@@ -32,13 +32,27 @@ from three sources:
   work.
 - Training: IPO, QSG, SMO and Leadership/Self Development.
 - Earnings: resale margin, store sales, activation commissions, product-order
-  commissions, mentor bonus and rank depth. Signup alone, recruiting alone,
-  training alone, campaign spend, deposits and withdrawals do not pay.
+  commissions, mentor bonus and rank depth. Wholesale/resale stock purchases are
+  trade capital and are **not commissionable by default**; personal purchases
+  remain commissionable. Signup alone, recruiting alone, training alone,
+  campaign spend, deposits and withdrawals do not pay.
+- Store sales: a partner earns reseller margin only. Store sales never create
+  team/upline commission.
+- Store payment fees: new store orders use the platform fee policy. MarketSpase
+  absorbs the actual Paystack fee variance, so the quoted reseller margin is
+  protected. Legacy orders keep the old partner-absorbed behaviour.
+- Store escrow: earnings release after delivery plus the return window
+  (`STORE_ESCROW_HOLD_DAYS`, default 7). Store checkout is split into one order
+  per supplier group when a cart mixes suppliers; delivery is charged per group.
+- Supplier products: admin approval is required before catalog/resale
+  visibility. Supplier escrow holds the payout after fulfilment for
+  `PRODUCT_ESCROW_HOLD_DAYS` (default 7) and releases after the buyer-protection
+  window.
 - Compliance: no income guarantees, no pressure, opt-in contact only, and no
   send without approval.
 
-Money values (starter price, mentor bonus and store fee) come from live
-configuration, not duplicated copy.
+Money values (starter price, mentor bonus and store fee) and escrow windows
+come from live configuration, not duplicated copy.
 
 ## Live context added for Ora
 

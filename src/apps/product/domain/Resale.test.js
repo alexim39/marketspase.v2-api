@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canBuyResale, cartSaleMode, resalePrices } from './Resale.js';
+import { canBuyResale, cartSaleMode, isCommissionablePurchase, resalePrices } from './Resale.js';
 
 test('canBuyResale requires an active verified partner', () => {
   assert.equal(canBuyResale({ accountState: 'partner', kycStatus: 'verified' }), true);
@@ -24,6 +24,14 @@ test('resalePrices uses partnerPrice and falls back to the retail price', () => 
     partnerPrice: 0,
     retailPrice: 0,
   });
+});
+
+test('wholesale stock purchases are not commissionable by default', () => {
+  assert.equal(isCommissionablePurchase({ saleMode: 'personal', cogs: 5000 }), true);
+  assert.equal(isCommissionablePurchase({ saleMode: 'resale', cogs: 5000 }), false);
+  assert.equal(isCommissionablePurchase({ saleMode: 'resale', cogs: 0 }), false);
+  assert.equal(isCommissionablePurchase({ saleMode: 'resale', cogs: 5000, resaleEnabled: true }), true);
+  assert.equal(isCommissionablePurchase({ saleMode: 'personal', cogs: 5000, productCommissionable: false }), false);
 });
 
 test('cartSaleMode labels personal, resale and mixed carts', () => {

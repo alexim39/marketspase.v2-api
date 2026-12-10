@@ -160,6 +160,7 @@ export const INDEXES = [
   { collection: 'store_products', keys: { storeId: 1, productId: 1 }, options: { unique: true } },
   { collection: 'store_products', keys: { storeId: 1, status: 1, createdAt: -1 }, options: {} },
   { collection: 'store_products', keys: { partnerId: 1, status: 1 }, options: {} },
+  { collection: 'store_products', keys: { productId: 1, status: 1 }, options: {} },
   { collection: 'store_inventory', keys: { partnerId: 1, productId: 1 }, options: { unique: true } },
   { collection: 'store_stock_ledger', keys: { partnerId: 1, createdAt: -1 }, options: {} },
   { collection: 'store_orders', keys: { reference: 1 }, options: { unique: true } },

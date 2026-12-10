@@ -33,6 +33,7 @@
     "backfill:bonus": "node scripts/backfill-bonus-balance.mjs",
     "audit:upline": "node scripts/check-single-upline.mjs",
     "audit:legacy": "node scripts/legacy-route-audit.mjs",
+    "audit:commerce": "node scripts/audit-commerce.mjs",
     "ops:check": "node scripts/ops-check.mjs"
   },
   "author": "Imenwo Alex",

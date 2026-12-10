@@ -16,6 +16,22 @@ export const resalePrices = (product) => {
   };
 };
 
+/**
+ * Upline commission is earned on personal product purchases. Wholesale/resale
+ * stock purchases are trade capital and do not create commissionable margin
+ * unless the business explicitly enables it.
+ */
+export const isCommissionablePurchase = ({
+  saleMode = 'personal',
+  productCommissionable = true,
+  cogs = 0,
+  resaleEnabled = false,
+} = {}) => (
+  (saleMode !== 'resale' || resaleEnabled === true)
+  && productCommissionable !== false
+  && Number(cogs) > 0
+);
+
 /** Top-level cart label for mixed personal/resale carts. */
 export const cartSaleMode = (items = []) => {
   const modes = new Set(items.map((item) => (item?.saleMode === 'resale' ? 'resale' : 'personal')));

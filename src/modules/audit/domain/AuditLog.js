@@ -92,6 +92,7 @@ export const AUDIT_ACTIONS = Object.freeze([
   'store.order.update',
   'store.customer-lead.update',
   'store.product.update',
+  'store.product.delete',
   'store.partner-listing.create',
   'store.supplier-order.update',
   'store.return.update',

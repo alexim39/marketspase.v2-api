@@ -27,12 +27,12 @@ export const runStoreEscrowReleaseJob = async (deps = {}) => {
   try {
     const result = await repo.releaseDueEscrows();
     console.log(
-      `[jobs] store-escrow-release: ${result.released}/${result.checked} orders released in ${Date.now() - started}ms`,
+      `[jobs] store-escrow-release: ${result.released}/${result.checked} orders released, ${result.failed ?? 0} failed in ${Date.now() - started}ms`,
     );
     return result;
   } catch (error) {
     console.error('[jobs] store-escrow-release crashed:', error?.message ?? error);
-    return { checked: 0, released: 0 };
+    return { checked: 0, released: 0, failed: 1 };
   }
 };
 

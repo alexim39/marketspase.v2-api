@@ -25,6 +25,30 @@ const DEFAULTS = Object.freeze({
   lockStuckMin: 30,
   slowQueryRecentWarn: 5,
   slowQueryRecentCrit: 25,
+  productEscrowHeldWarn: 50,
+  productEscrowHeldCrit: 250,
+  escrowMissingReleaseWarn: 1,
+  escrowMissingReleaseCrit: 5,
+  escrowMissingAmountWarn: 1,
+  escrowMissingAmountCrit: 5,
+  escrowOverdueWarn: 1,
+  escrowOverdueCrit: 5,
+  invalidEscrowLedgerWarn: 1,
+  invalidEscrowLedgerCrit: 5,
+  escrowReleaseFailuresWarn: 1,
+  escrowReleaseFailuresCrit: 3,
+  stockOverhangWarn: 1,
+  stockOverhangCrit: 10,
+  invalidListingWarn: 1,
+  invalidListingCrit: 10,
+  suspendedSupplierLiveWarn: 1,
+  suspendedSupplierLiveCrit: 5,
+  missingProductRefWarn: 1,
+  missingProductRefCrit: 5,
+  zeroMarginWarn: 1,
+  zeroMarginCrit: 5,
+  splitPartialWarn: 1,
+  splitPartialCrit: 3,
 });
 
 const int = (value, fallback) => {
@@ -51,6 +75,30 @@ export const opsThresholds = (env = process.env) => ({
   lockStuckMin: int(env.OPS_LOCK_STUCK_MIN, DEFAULTS.lockStuckMin),
   slowQueryRecentWarn: int(env.OPS_SLOW_QUERY_RECENT_WARN, DEFAULTS.slowQueryRecentWarn),
   slowQueryRecentCrit: int(env.OPS_SLOW_QUERY_RECENT_CRIT, DEFAULTS.slowQueryRecentCrit),
+  productEscrowHeldWarn: int(env.OPS_PRODUCT_ESCROW_HELD_WARN, DEFAULTS.productEscrowHeldWarn),
+  productEscrowHeldCrit: int(env.OPS_PRODUCT_ESCROW_HELD_CRIT, DEFAULTS.productEscrowHeldCrit),
+  escrowMissingReleaseWarn: int(env.OPS_ESCROW_MISSING_RELEASE_WARN, DEFAULTS.escrowMissingReleaseWarn),
+  escrowMissingReleaseCrit: int(env.OPS_ESCROW_MISSING_RELEASE_CRIT, DEFAULTS.escrowMissingReleaseCrit),
+  escrowMissingAmountWarn: int(env.OPS_ESCROW_MISSING_AMOUNT_WARN, DEFAULTS.escrowMissingAmountWarn),
+  escrowMissingAmountCrit: int(env.OPS_ESCROW_MISSING_AMOUNT_CRIT, DEFAULTS.escrowMissingAmountCrit),
+  escrowOverdueWarn: int(env.OPS_ESCROW_OVERDUE_WARN, DEFAULTS.escrowOverdueWarn),
+  escrowOverdueCrit: int(env.OPS_ESCROW_OVERDUE_CRIT, DEFAULTS.escrowOverdueCrit),
+  invalidEscrowLedgerWarn: int(env.OPS_INVALID_ESCROW_LEDGER_WARN, DEFAULTS.invalidEscrowLedgerWarn),
+  invalidEscrowLedgerCrit: int(env.OPS_INVALID_ESCROW_LEDGER_CRIT, DEFAULTS.invalidEscrowLedgerCrit),
+  escrowReleaseFailuresWarn: int(env.OPS_ESCROW_RELEASE_FAILURES_WARN, DEFAULTS.escrowReleaseFailuresWarn),
+  escrowReleaseFailuresCrit: int(env.OPS_ESCROW_RELEASE_FAILURES_CRIT, DEFAULTS.escrowReleaseFailuresCrit),
+  stockOverhangWarn: int(env.OPS_STOCK_OVERHANG_WARN, DEFAULTS.stockOverhangWarn),
+  stockOverhangCrit: int(env.OPS_STOCK_OVERHANG_CRIT, DEFAULTS.stockOverhangCrit),
+  invalidListingWarn: int(env.OPS_INVALID_LISTING_WARN, DEFAULTS.invalidListingWarn),
+  invalidListingCrit: int(env.OPS_INVALID_LISTING_CRIT, DEFAULTS.invalidListingCrit),
+  suspendedSupplierLiveWarn: int(env.OPS_SUSPENDED_SUPPLIER_LIVE_WARN, DEFAULTS.suspendedSupplierLiveWarn),
+  suspendedSupplierLiveCrit: int(env.OPS_SUSPENDED_SUPPLIER_LIVE_CRIT, DEFAULTS.suspendedSupplierLiveCrit),
+  missingProductRefWarn: int(env.OPS_MISSING_PRODUCT_REF_WARN, DEFAULTS.missingProductRefWarn),
+  missingProductRefCrit: int(env.OPS_MISSING_PRODUCT_REF_CRIT, DEFAULTS.missingProductRefCrit),
+  zeroMarginWarn: int(env.OPS_ZERO_MARGIN_WARN, DEFAULTS.zeroMarginWarn),
+  zeroMarginCrit: int(env.OPS_ZERO_MARGIN_CRIT, DEFAULTS.zeroMarginCrit),
+  splitPartialWarn: int(env.OPS_SPLIT_CHECKOUT_PARTIAL_WARN, DEFAULTS.splitPartialWarn),
+  splitPartialCrit: int(env.OPS_SPLIT_CHECKOUT_PARTIAL_CRIT, DEFAULTS.splitPartialCrit),
 });
 
 const severityRank = { warn: 1, critical: 2 };
@@ -90,6 +138,7 @@ export const evaluateOpsHealth = ({
   jobs = [],
   locks = {},
   health = {},
+  commerce = {},
 } = {}) => {
   const alerts = [];
   const add = (entry) => { if (entry) alerts.push(entry); };
@@ -178,6 +227,116 @@ export const evaluateOpsHealth = ({
     ));
   }
 
+  const productEscrowHeld = int(commerce?.productEscrow?.held, 0);
+  const productEscrowMissing = int(commerce?.productEscrow?.heldMissingReleaseAt, 0);
+  const escrowMissingAmount = int(commerce?.productEscrow?.heldMissingAmount, 0);
+  const productEscrowOverdue = int(commerce?.productEscrow?.heldOverdue, 0);
+  const storeEscrowMissing = int(commerce?.storeEscrow?.deliveredHeldMissingReleaseAt, 0);
+  const storeEscrowOverdue = int(commerce?.storeEscrow?.deliveredHeldOverdue, 0);
+  const escrowMissingRelease = productEscrowMissing + storeEscrowMissing;
+  const escrowOverdue = productEscrowOverdue + storeEscrowOverdue;
+  const invalidLedgerTypes = int(commerce?.ledger?.invalidTypes, 0);
+  const stockOverhang = int(commerce?.listings?.stockOverhangProducts, 0);
+  const invalidPublishedListings = int(commerce?.listings?.invalidPublishedListings, 0);
+  const suspendedSupplierProducts = int(commerce?.suppliers?.suspendedWithLiveProducts, 0);
+  const missingProductRefs = int(commerce?.orders?.missingStoreOrderProductRefs, 0)
+    + int(commerce?.orders?.missingProductOrderProductRefs, 0)
+    + int(commerce?.orders?.missingStoreListingProductRefs, 0);
+  const zeroMarginOrders = int(commerce?.orders?.zeroMarginStoreOrders, 0);
+  const splitCheckoutPartialFailures = int(commerce?.orders?.splitCheckoutPartialFailures24h, 0);
+  const escrowJobs = jobs.filter((job) => (
+    job?.job === 'product-escrow-release' || job?.job === 'store-escrow-release'
+  ));
+  const escrowReleaseFailures = escrowJobs.reduce(
+    (total, job) => total + int(job?.lastSummary?.failed, 0),
+    0,
+  );
+
+  add(thresholdAlert({
+    value: productEscrowHeld,
+    warn: thresholds.productEscrowHeldWarn,
+    crit: thresholds.productEscrowHeldCrit,
+    code: 'PRODUCT_ESCROW_HELD',
+    label: 'Partner product supplier escrows held',
+  }));
+  add(thresholdAlert({
+    value: escrowMissingRelease,
+    warn: thresholds.escrowMissingReleaseWarn,
+    crit: thresholds.escrowMissingReleaseCrit,
+    code: 'ESCROW_MISSING_RELEASE',
+    label: 'Held escrows with no scheduled release date',
+  }));
+  add(thresholdAlert({
+    value: escrowMissingAmount,
+    warn: thresholds.escrowMissingAmountWarn,
+    crit: thresholds.escrowMissingAmountCrit,
+    code: 'ESCROW_MISSING_AMOUNT',
+    label: 'Held supplier escrows with no payout amount',
+  }));
+  add(thresholdAlert({
+    value: escrowOverdue,
+    warn: thresholds.escrowOverdueWarn,
+    crit: thresholds.escrowOverdueCrit,
+    code: 'ESCROW_OVERDUE',
+    label: 'Escrows past their release date still held',
+  }));
+  add(thresholdAlert({
+    value: invalidLedgerTypes,
+    warn: thresholds.invalidEscrowLedgerWarn,
+    crit: thresholds.invalidEscrowLedgerCrit,
+    code: 'INVALID_ESCROW_LEDGER',
+    label: 'Store escrow ledger rows with invalid types',
+  }));
+  add(thresholdAlert({
+    value: escrowReleaseFailures,
+    warn: thresholds.escrowReleaseFailuresWarn,
+    crit: thresholds.escrowReleaseFailuresCrit,
+    code: 'ESCROW_RELEASE_FAILURES',
+    label: 'Escrow release failures in the last job run',
+  }));
+  add(thresholdAlert({
+    value: stockOverhang,
+    warn: thresholds.stockOverhangWarn,
+    crit: thresholds.stockOverhangCrit,
+    code: 'STOCK_OVERHANG',
+    label: 'Products whose listed store stock exceeds supplier stock',
+  }));
+  add(thresholdAlert({
+    value: invalidPublishedListings,
+    warn: thresholds.invalidListingWarn,
+    crit: thresholds.invalidListingCrit,
+    code: 'INVALID_PUBLISHED_LISTINGS',
+    label: 'Published listings whose catalog product is not sellable',
+  }));
+  add(thresholdAlert({
+    value: suspendedSupplierProducts,
+    warn: thresholds.suspendedSupplierLiveWarn,
+    crit: thresholds.suspendedSupplierLiveCrit,
+    code: 'SUSPENDED_SUPPLIER_PRODUCTS',
+    label: 'Live partner products with suspended or unverified suppliers',
+  }));
+  add(thresholdAlert({
+    value: missingProductRefs,
+    warn: thresholds.missingProductRefWarn,
+    crit: thresholds.missingProductRefCrit,
+    code: 'MISSING_PRODUCT_REFS',
+    label: 'Order or listing rows pointing at missing products',
+  }));
+  add(thresholdAlert({
+    value: zeroMarginOrders,
+    warn: thresholds.zeroMarginWarn,
+    crit: thresholds.zeroMarginCrit,
+    code: 'ZERO_MARGIN_ORDERS',
+    label: 'Paid store orders with zero reseller margin',
+  }));
+  add(thresholdAlert({
+    value: splitCheckoutPartialFailures,
+    warn: thresholds.splitPartialWarn,
+    crit: thresholds.splitPartialCrit,
+    code: 'SPLIT_CHECKOUT_PARTIAL_FAILURES',
+    label: 'Multi-supplier checkouts that failed after placing an earlier order (24h)',
+  }));
+
   const providers = Array.isArray(health?.checks?.providers) ? health.checks.providers : [];
   for (const provider of providers) {
     if (provider?.state !== 'open') continue;
@@ -257,6 +416,24 @@ export const evaluateOpsHealth = ({
         status: health?.status ?? 'unknown',
         database: health?.checks?.database?.status ?? 'unknown',
         openProviders: providers.filter((p) => p?.state === 'open').map((p) => p.name),
+      },
+      commerce: {
+        productEscrowHeld,
+        escrowMissingRelease,
+        escrowMissingAmount,
+        escrowOverdue,
+        invalidLedgerTypes,
+        escrowReleaseFailures,
+        stockOverhang,
+        invalidPublishedListings,
+        suspendedSupplierProducts,
+        missingProductRefs,
+        zeroMarginOrders,
+        splitCheckoutPartialFailures,
+        legacyMissingFeePolicy: int(commerce?.orders?.legacyMissingFeePolicy, 0),
+        pausedListings: int(commerce?.listings?.paused, 0),
+        publishedZeroStockListings: int(commerce?.listings?.publishedZeroStock, 0),
+        invalidLedgerTypes: int(commerce?.ledger?.invalidTypes, 0),
       },
       slowQueries,
     },

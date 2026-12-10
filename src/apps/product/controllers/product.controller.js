@@ -5,6 +5,12 @@ import {TransactionModel} from '../../transaction/models/transaction.model.js';
 import { PartnersModel } from '../../partner/models/partner.model.js';
 import { NotifyUseCase } from '../../../modules/notifications/application/NotificationsCenter.usecases.js';
 import { MongoStoredNotificationStore } from '../../../modules/notifications/infrastructure/StoredNotifications.mongo.repository.js';
+import {
+  notifyListingPaused,
+  notifyProductArchived,
+  notifyProductEscrowReleased,
+  notifyProductRefundDuringHold,
+} from '../../../modules/notifications/application/CommerceNotifications.js';
 import { recordAudit } from '../../../modules/audit/index.js';
 import { MongoCompensationRepository } from '../../../modules/compensation/infrastructure/Compensation.mongo.repository.js';
 import {
@@ -19,7 +25,7 @@ import { AppError } from '../../../shared/domain/AppError.js';
 import mongoose from 'mongoose';
 import { SearchMissModel } from '../../../modules/search/infrastructure/SearchMiss.mongo.model.js';
 import { cleanShipping } from '../domain/Shipping.js';
-import { canBuyResale, cartSaleMode, resalePrices } from '../domain/Resale.js';
+import { canBuyResale, cartSaleMode, isCommissionablePurchase, resalePrices } from '../domain/Resale.js';
 import { aggregateStockRequirements, isStockTracked } from '../domain/Stock.js';
 import { computeSupplierProductPricing } from '../domain/SupplierProductPricing.js';
 import { partnerCapabilities } from '../../../modules/identity-access/domain/PartnerCapabilities.js';
@@ -30,12 +36,57 @@ import {
 } from '../domain/ProductPricing.js';
 import { buildImageStore } from '../../../modules/settings/infrastructure/CloudinaryClient.js';
 import { env } from '../../../shared/config/env.js';
-import { StoreProductModel, StoreInventoryModel } from '../../../modules/stores/infrastructure/Store.models.js';
+import { StoreProductModel, StoreInventoryModel, StoreOrderModel } from '../../../modules/stores/infrastructure/Store.models.js';
 import { refreshStoreInStock } from '../../../modules/stores/infrastructure/StoreInventoryFlags.js';
 
 const productCommissionPlan = () => (
   process.env.PRODUCT_COMMISSION_PLAN === 'legacy' ? 'legacy' : 'growth'
 );
+
+/**
+ * Wholesale/resale stock purchases are trade capital, not consumption.
+ * They are intentionally excluded from upline commissionable margin unless
+ * the business explicitly turns this flag on.
+ */
+const resalePurchasesCommissionable = () => (
+  process.env.PRODUCT_COMMISSION_RESALE_ENABLED === 'true'
+);
+
+/** Supplier escrow is held after fulfilment for the same buyer-protection window. */
+export const productEscrowHoldDays = () => {
+  const value = Number(process.env.PRODUCT_ESCROW_HOLD_DAYS ?? 7);
+  return Math.min(Math.max(Number.isFinite(value) ? Math.round(value) : 7, 0), 60);
+};
+
+/**
+ * Pause every published listing for a catalog product and tell each store
+ * owner why. Listing visibility is enforced server-side at checkout, so a
+ * failed notification never leaves an unsafe listing live.
+ */
+export const pausePublishedListings = async ({ product, reason, eventKey = '' }) => {
+  if (!product?._id) return { paused: 0, notified: 0 };
+  const listings = await StoreProductModel.find({
+    productId: product._id,
+    status: 'published',
+  }).select('_id partnerId name').lean().catch(() => []);
+  if (listings.length === 0) return { paused: 0, notified: 0 };
+  await StoreProductModel.updateMany(
+    { productId: product._id, status: 'published' },
+    { $set: { status: 'paused' } },
+  ).catch(() => null);
+  let notified = 0;
+  for (const listing of listings) {
+    const result = await notifyListingPaused({
+      partnerId: listing.partnerId,
+      listingId: String(listing._id),
+      productName: listing.name || product.name,
+      reason,
+      eventKey: `${listing._id}:${eventKey || Date.now()}`,
+    });
+    if (result.status === 'notified' || result.status === 'deduped') notified += 1;
+  }
+  return { paused: listings.length, notified };
+};
 
 const productOrderNumber = () => (
   `PRD-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`
@@ -105,26 +156,36 @@ export const decideOrder = async (req, res) => {
       return res.status(400).json({ message: 'Invalid status', success: false });
     }
 
-    const existing = await CartModel.findById(id).select('orderStatus').lean();
+    const existing = await CartModel.findById(id)
+      .select('orderStatus supplierType supplierId supplierAmount totalCost orderNumber escrow.status')
+      .lean();
     if (!existing) {
       return res.status(404).json({ message: 'Order not found', success: false });
     }
-    if ((existing.orderStatus ?? 'Pending') !== 'Pending') {
-      return res.status(409).json({ message: `Cannot decide a ${existing.orderStatus} order`, success: false });
+    const currentStatus = existing.orderStatus ?? 'Pending';
+    const cancellableHeld = status === 'Cancelled'
+      && currentStatus === 'Fulfilled'
+      && existing.supplierType === 'partner'
+      && existing.escrow?.status === 'held';
+    if (currentStatus !== 'Pending' && !cancellableHeld) {
+      return res.status(409).json({ message: `Cannot decide a ${currentStatus} order`, success: false });
     }
 
     const now = new Date();
     const updated = await runInTransaction(async (session) => {
       const opts = session ? { session } : {};
-      const claimed = await CartModel.findOneAndUpdate(
-        {
+      const claimFilter = cancellableHeld
+        ? { _id: id, orderStatus: 'Fulfilled', 'escrow.status': 'held' }
+        : {
           _id: id,
           $or: [
             { orderStatus: 'Pending' },
             { orderStatus: { $exists: false } },
             { orderStatus: null },
           ],
-        },
+        };
+      const claimed = await CartModel.findOneAndUpdate(
+        claimFilter,
         {
           $set: {
             orderStatus: status,
@@ -199,43 +260,22 @@ export const decideOrder = async (req, res) => {
 
       if (claimed.supplierType === 'partner' && claimed.supplierId) {
         if (status === 'Fulfilled' && claimed.escrow?.status === 'held') {
-          const supplierAmount = Math.max(Number(claimed.supplierAmount) || 0, 0);
-          if (supplierAmount > 0) {
-            const supplier = await PartnersModel.findByIdAndUpdate(
-              claimed.supplierId,
-              { $inc: { balance: supplierAmount } },
-              { new: true, ...opts },
-            ).lean();
-            if (!supplier) {
-              throw new AppError('Product supplier not found', 404, 'NOT_FOUND');
-            }
-            await TransactionModel.create(
-              [{
-                partnerId: claimed.supplierId,
-                amount: supplierAmount,
-                balanceBefore: Number(supplier.balance ?? 0) - supplierAmount,
-                balanceAfter: supplier.balance ?? null,
-                status: 'Completed',
-                paymentMethod: 'Supplier Payout',
-                transactionType: 'Credit',
-                reference: `SUP-${claimed.orderNumber || String(claimed._id)}`,
-                date: now,
-                decisionNote: 'Partner product escrow released after fulfilment',
-              }],
-              opts,
-            );
-          }
+          const releaseAt = new Date(now.getTime() + productEscrowHoldDays() * 24 * 60 * 60 * 1000);
           await CartModel.updateOne(
             { _id: claimed._id },
             {
               $set: {
-                'escrow.status': 'released',
-                'escrow.releasedAt': now,
-                'escrow.note': 'Supplier paid after fulfilment',
+                'escrow.releaseAt': releaseAt,
+                'escrow.note': 'Held after fulfilment for the buyer-protection window',
               },
             },
             opts,
           );
+          claimed.escrow = {
+            ...claimed.escrow,
+            releaseAt,
+            note: 'Held after fulfilment for the buyer-protection window',
+          };
         } else if (status === 'Cancelled' && claimed.escrow?.status === 'held') {
           await CartModel.updateOne(
             { _id: claimed._id },
@@ -262,8 +302,10 @@ export const decideOrder = async (req, res) => {
       try {
         if (status === 'Fulfilled') {
           await new AccrueProductCommissionsUseCase({ repo }).execute(updated._id);
-          commission = await new ReleaseProductCommissionsUseCase({ repo })
-            .execute(updated._id, req.auth?.partnerId);
+          commission = updated.supplierType === 'partner' && updated.escrow?.status === 'held'
+            ? { heldForEscrow: true }
+            : await new ReleaseProductCommissionsUseCase({ repo })
+              .execute(updated._id, req.auth?.partnerId);
         } else {
           commission = await new VoidProductCommissionsUseCase({ repo })
             .execute(updated._id, req.auth?.partnerId, 'Product order cancelled');
@@ -282,6 +324,19 @@ export const decideOrder = async (req, res) => {
       orderId: String(updated._id),
       status,
     });
+
+    if (status === 'Cancelled'
+      && existing.supplierType === 'partner'
+      && existing.supplierId
+      && existing.escrow?.status === 'held') {
+      void notifyProductRefundDuringHold({
+        supplierId: existing.supplierId,
+        orderId: String(updated._id),
+        orderNumber: updated.orderNumber ?? existing.orderNumber,
+        amount: Number(updated.supplierAmount ?? existing.supplierAmount ?? 0),
+        eventKey: String(updated._id),
+      });
+    }
 
     res.status(200).json({ message: `Order marked as ${status.toLowerCase()}!`, data: updated, commission, success: true });
     void recordAudit({
@@ -305,6 +360,107 @@ export const decideOrder = async (req, res) => {
     }
     res.status(500).json({ message: 'Error deciding order', error: error.message, success: false });
   }
+};
+
+/** Release supplier escrow and product commissions after the protection window. */
+export const releaseDueProductEscrows = async ({ now = new Date(), limit = 50 } = {}) => {
+  const due = await CartModel.find({
+    supplierType: 'partner',
+    orderStatus: 'Fulfilled',
+    'escrow.status': 'held',
+    'escrow.releaseAt': { $lte: now },
+  }).sort({ 'escrow.releaseAt': 1 }).limit(limit).lean();
+
+  let released = 0;
+  let failed = 0;
+  let commissionsReleased = 0;
+
+  for (const order of due) {
+    try {
+      const claimed = await runInTransaction(async (session) => {
+        const opts = session ? { session } : {};
+        const current = await CartModel.findOneAndUpdate(
+          {
+            _id: order._id,
+            supplierType: 'partner',
+            orderStatus: 'Fulfilled',
+            'escrow.status': 'held',
+            'escrow.releaseAt': { $lte: now },
+          },
+          {
+            $set: {
+              'escrow.status': 'released',
+              'escrow.releasedAt': now,
+              'escrow.note': 'Supplier paid after the buyer-protection window',
+            },
+          },
+          { new: true, ...opts },
+        ).lean();
+        if (!current) return null;
+
+        const supplierAmount = Math.max(Number(current.supplierAmount) || 0, 0);
+        if (supplierAmount > 0) {
+          const supplier = await PartnersModel.findByIdAndUpdate(
+            current.supplierId,
+            { $inc: { balance: supplierAmount } },
+            { new: true, ...opts },
+          ).lean();
+          if (!supplier) {
+            throw new AppError('Product supplier not found', 404, 'NOT_FOUND');
+          }
+          await TransactionModel.create(
+            [{
+              partnerId: current.supplierId,
+              amount: supplierAmount,
+              balanceBefore: Number(supplier.balance ?? 0) - supplierAmount,
+              balanceAfter: supplier.balance ?? null,
+              status: 'Completed',
+              paymentMethod: 'Supplier Payout',
+              transactionType: 'Credit',
+              reference: `SUP-${current.orderNumber || String(current._id)}`,
+              date: now,
+              decisionNote: 'Partner product escrow released after the buyer-protection window',
+            }],
+            opts,
+          );
+        }
+        return current;
+      });
+
+      if (!claimed) continue;
+      released += 1;
+      void notifyProductEscrowReleased({
+        recipientId: claimed.supplierId,
+        role: 'supplier',
+        orderId: String(claimed._id),
+        orderNumber: claimed.orderNumber,
+        amount: Number(claimed.supplierAmount) || 0,
+        eventKey: String(claimed._id),
+      });
+      void notifyProductEscrowReleased({
+        recipientId: claimed.partner,
+        role: 'buyer',
+        orderId: String(claimed._id),
+        orderNumber: claimed.orderNumber,
+        amount: Number(claimed.supplierAmount) || 0,
+        eventKey: String(claimed._id),
+      });
+      if (claimed.commissionPlan === 'growth') {
+        try {
+          await new ReleaseProductCommissionsUseCase({ repo: productCommissionRepo() })
+            .execute(claimed._id, null);
+          commissionsReleased += 1;
+        } catch (commissionError) {
+          console.error('Product commission release failed after escrow:', commissionError?.message ?? commissionError);
+        }
+      }
+    } catch (error) {
+      failed += 1;
+      console.error('Product escrow release failed:', error?.message ?? error);
+    }
+  }
+
+  return { checked: due.length, released, failed, commissionsReleased };
 };
 
 const cleanText = (value, max) => String(value ?? '').trim().slice(0, max);
@@ -569,9 +725,26 @@ const cleanDeliveryStates = (value) => {
     .slice(0, 37);
 };
 
-const partnerCanSell = (partner) => {
-  const caps = partnerCapabilities(partner);
-  return caps.activated && caps.kycVerified && !caps.suspended;
+const partnerCanSell = (partner) => partnerCapabilities(partner).canSupplyProducts;
+
+/** Partner-supplied rows must disappear when their supplier is suspended or unverified. */
+export const activeSupplierIds = async (products = []) => {
+  const ids = [...new Set(
+    products
+      .filter((product) => product?.supplierType === 'partner' && product?.supplierId)
+      .map((product) => String(product.supplierId)),
+  )];
+  if (ids.length === 0) return new Set();
+  const suppliers = await PartnersModel.find({ _id: { $in: ids } })
+    .select('accountState kycStatus suspendedAt')
+    .lean();
+  return new Set(suppliers.filter(partnerCanSell).map((supplier) => String(supplier._id)));
+};
+
+export const productVisibleForSupplier = (product, supplierIds) => {
+  if (product?.supplierType !== 'partner') return true;
+  if (!product?.supplierId) return false;
+  return supplierIds.has(String(product.supplierId));
 };
 
 const supplierPricingFields = (body, existing = {}) => {
@@ -955,6 +1128,7 @@ export const listMyPartnerProducts = async (req, res) => {
     const rows = await ProductModel.find({
       supplierType: 'partner',
       supplierId: partner._id,
+      deletedAt: null,
     }).sort({ createdAt: -1 }).lean();
     return res.status(200).json({
       message: 'Your products retrieved successfully!',
@@ -966,9 +1140,32 @@ export const listMyPartnerProducts = async (req, res) => {
   }
 };
 
-/** Supplier cockpit: products, stock, units sold, sales and escrow at a glance. */
-const deleteProductAssetsAndListings = async (product) => {
-  if (!product?._id) return { listings: 0, media: 0 };
+const productDeletionBlockers = async (product) => {
+  const inventory = await StoreInventoryModel.findOne({
+    productId: product._id,
+    quantity: { $gt: 0 },
+  }).select('quantity').lean();
+  if (inventory) {
+    return 'This product still has partner-held store stock. Clear or transfer that stock before deleting it.';
+  }
+  const activeProductOrder = await CartModel.exists({
+    'products.product': product._id,
+    orderStatus: { $nin: ['Fulfilled', 'Cancelled'] },
+  });
+  if (activeProductOrder) {
+    return 'This product has an active product order. Fulfil or cancel it before deleting the product.';
+  }
+  const activeStoreOrder = await StoreOrderModel.exists({
+    'items.productId': product._id,
+    status: { $nin: ['delivered', 'cancelled', 'refunded'] },
+  });
+  if (activeStoreOrder) {
+    return 'This product has an active store order. Complete or cancel it before deleting the product.';
+  }
+  return null;
+};
+
+const removeStoreDependencies = async (product) => {
   const listings = await StoreProductModel.find({ productId: product._id })
     .select('storeId')
     .lean();
@@ -978,6 +1175,10 @@ const deleteProductAssetsAndListings = async (product) => {
   for (const storeId of storeIds) {
     await refreshStoreInStock(storeId).catch(() => null);
   }
+  return { listings: listings.length };
+};
+
+const destroyProductMedia = async (product) => {
   const media = mediaForProduct(product).filter((item) => item.publicId);
   if (media.length > 0) {
     const mediaStore = productMediaStore();
@@ -987,7 +1188,34 @@ const deleteProductAssetsAndListings = async (product) => {
       }).catch(() => null)
     )));
   }
-  return { listings: listings.length, media: media.length };
+  return media.length;
+};
+
+const removeProductSafely = async (product) => {
+  const blocker = await productDeletionBlockers(product);
+  if (blocker) {
+    const error = new Error(blocker);
+    error.statusCode = 409;
+    throw error;
+  }
+  const history = await CartModel.exists({ 'products.product': product._id })
+    || await StoreOrderModel.exists({ 'items.productId': product._id });
+  const removed = await removeStoreDependencies(product);
+  if (history) {
+    await ProductModel.updateOne(
+      { _id: product._id },
+      {
+        $set: {
+          status: 'archived',
+          deletedAt: new Date(),
+        },
+      },
+    );
+    return { ...removed, media: 0, archived: true };
+  }
+  const media = await destroyProductMedia(product);
+  await ProductModel.deleteOne({ _id: product._id });
+  return { ...removed, media, archived: false };
 };
 
 /** Supplier deletes their own product. Media and store listings are removed. */
@@ -999,12 +1227,20 @@ export const deletePartnerProduct = async (req, res) => {
       _id: req.params.id,
       supplierType: 'partner',
       supplierId: partner._id,
+      deletedAt: null,
     }).lean();
     if (!product) {
       return res.status(404).json({ message: 'Product not found', success: false });
     }
-    const removed = await deleteProductAssetsAndListings(product);
-    await ProductModel.deleteOne({ _id: product._id });
+    const removed = await removeProductSafely(product);
+    if (removed.archived && product.supplierId) {
+      void notifyProductArchived({
+        supplierId: product.supplierId,
+        productId: String(product._id),
+        productName: product.name,
+        eventKey: String(product._id),
+      });
+    }
     void recordAudit({
       actorId: req.auth.partnerId,
       action: 'product.partner.delete',
@@ -1013,12 +1249,14 @@ export const deletePartnerProduct = async (req, res) => {
       detail: { name: product.name, ...removed },
     });
     return res.status(200).json({
-      message: 'Product deleted and media removed from storage',
+      message: removed.archived
+        ? 'Product archived. Order history and media were retained.'
+        : 'Product deleted and media removed from storage',
       data: { id: String(product._id), ...removed },
       success: true,
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(error?.statusCode ?? 400).json({
       message: error.message || 'Error deleting product',
       success: false,
     });
@@ -1028,12 +1266,22 @@ export const deletePartnerProduct = async (req, res) => {
 /** Admin deletes any catalog product. Media and partner listings are removed. */
 export const deleteProduct = async (req, res) => {
   try {
-    const product = await ProductModel.findById(req.params.id).lean();
+    const product = await ProductModel.findOne({
+      _id: req.params.id,
+      deletedAt: null,
+    }).lean();
     if (!product) {
       return res.status(404).json({ message: 'Product not found', success: false });
     }
-    const removed = await deleteProductAssetsAndListings(product);
-    await ProductModel.deleteOne({ _id: product._id });
+    const removed = await removeProductSafely(product);
+    if (removed.archived && product.supplierId) {
+      void notifyProductArchived({
+        supplierId: product.supplierId,
+        productId: String(product._id),
+        productName: product.name,
+        eventKey: String(product._id),
+      });
+    }
     void recordAudit({
       actorId: req.auth.partnerId,
       action: 'product.delete',
@@ -1042,12 +1290,14 @@ export const deleteProduct = async (req, res) => {
       detail: { name: product.name, supplierType: product.supplierType, ...removed },
     });
     return res.status(200).json({
-      message: 'Product deleted and media removed from storage',
+      message: removed.archived
+        ? 'Product archived. Order history and media were retained.'
+        : 'Product deleted and media removed from storage',
       data: { id: String(product._id), ...removed },
       success: true,
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(error?.statusCode ?? 400).json({
       message: error.message || 'Error deleting product',
       success: false,
     });
@@ -1061,6 +1311,7 @@ export const listPartnerProductManagement = async (req, res) => {
     const products = await ProductModel.find({
       supplierType: 'partner',
       supplierId: partner._id,
+      deletedAt: null,
     }).sort({ createdAt: -1 }).lean();
     const productIds = products.map((product) => product._id);
     const orders = productIds.length
@@ -1273,6 +1524,16 @@ export const updatePartnerProduct = async (req, res) => {
       { new: true },
     ).lean();
 
+    if (materialChange) {
+      // Existing store listings must not keep selling against old copy or
+      // commercial terms while the product waits for a fresh approval.
+      await pausePublishedListings({
+        product: updated,
+        reason: 'the supplier changed product details and a fresh admin approval is required',
+        eventKey: updated?.updatedAt ? new Date(updated.updatedAt).getTime() : Date.now(),
+      }).catch(() => null);
+    }
+
     if (removedAssets.length > 0) {
       const mediaStore = productMediaStore();
       await Promise.all(removedAssets.map((asset) => (
@@ -1355,7 +1616,7 @@ export const submitPartnerProduct = async (req, res) => {
 export const listPartnerSubmissions = async (req, res) => {
   try {
     const status = cleanText(req.query.status, 30) || 'pending';
-    const filter = { supplierType: 'partner' };
+    const filter = { supplierType: 'partner', deletedAt: null };
     if (status !== 'all') filter.approvalStatus = status;
     const rows = await ProductModel.find(filter).sort({ submittedAt: -1, createdAt: -1 }).lean();
     return res.status(200).json({ message: 'Partner submissions retrieved', data: rows, success: true });
@@ -1371,6 +1632,17 @@ export const approvePartnerProduct = async (req, res) => {
       supplierType: 'partner',
     }).lean();
     if (!existing) return res.status(404).json({ message: 'Partner product not found', success: false });
+    const supplier = existing.supplierId
+      ? await PartnersModel.findById(existing.supplierId)
+        .select('accountState kycStatus suspendedAt')
+        .lean()
+      : null;
+    if (!supplier || !partnerCanSell(supplier)) {
+      return res.status(409).json({
+        message: 'The supplier is no longer active and verified. Restore supplier access before approving this product.',
+        success: false,
+      });
+    }
     if (mediaForProduct(existing).length < 1) {
       return res.status(400).json({ message: 'This product has no media to approve', success: false });
     }
@@ -1400,6 +1672,24 @@ export const approvePartnerProduct = async (req, res) => {
       },
       { new: true },
     ).lean();
+    await StoreProductModel.updateMany(
+      { productId: updated._id },
+      {
+        $set: {
+          name: updated.name,
+          image: updated.img ?? '',
+          images: updated.gallery ?? [],
+          media: updated.media ?? [],
+          category: updated.category ?? 'Essentials',
+          shortDesc: updated.shortDesc ?? '',
+          description: updated.desc ?? '',
+          supplierName: updated.supplierName ?? '',
+          supplierNetPrice: Number(updated.supplierNetPrice) || 0,
+          grossWholesalePrice: Number(updated.price) || 0,
+          platformMargin: Number(updated.platformMargin) || 0,
+        },
+      },
+    ).catch(() => null);
     void recordAudit({
       actorId: req.auth.partnerId,
       action: 'product.partner.approve',
@@ -1454,6 +1744,11 @@ export const suspendPartnerProduct = async (req, res) => {
       { new: true },
     ).lean();
     if (!updated) return res.status(404).json({ message: 'Partner product not found', success: false });
+    await pausePublishedListings({
+      product: updated,
+      reason: 'the supplier product was suspended by an admin',
+      eventKey: updated.updatedAt ? new Date(updated.updatedAt).getTime() : Date.now(),
+    }).catch(() => null);
     void recordAudit({
       actorId: req.auth.partnerId,
       action: 'product.partner.suspend',
@@ -1587,14 +1882,14 @@ export const adminUpdateProduct = async (req, res) => {
     if (pricing) fields.pricing = pricing;
 
     if (targetStatus === 'active') {
-      if (fields.publish === true || existing.status !== 'active') {
+      const priceSensitiveChange = [
+        'price', 'partnerPrice', 'retailPrice', 'pricingMode', 'commissionable',
+        'mentorBonus', 'costBreakdown', 'pricing',
+      ].some((key) => fields[key] !== undefined);
+      if (fields.publish === true || existing.status !== 'active' || priceSensitiveChange) {
         assertPublishable({ ...merged, pricing }, existing, {
-          requireCosts: fields.publish === true || Boolean(merged.costBreakdown),
+          requireCosts: fields.publish === true || priceSensitiveChange,
         });
-      } else if (merged.costBreakdown) {
-        // Editing an already-active product with a cost breakdown keeps the
-        // profitability gate in force.
-        assertPublishable({ ...merged, pricing }, existing);
       }
       if (existing.status !== 'active') fields.publishedAt = new Date();
     }
@@ -1620,6 +1915,23 @@ export const adminUpdateProduct = async (req, res) => {
     ).lean();
     if (!updated) {
       return res.status(404).json({ message: 'Product not found', success: false });
+    }
+
+    if (['name', 'category', 'shortDesc', 'desc', 'img', 'gallery', 'media'].some((key) => fields[key] !== undefined)) {
+      await StoreProductModel.updateMany(
+        { productId: updated._id },
+        {
+          $set: {
+            name: updated.name,
+            image: updated.img ?? '',
+            images: updated.gallery ?? [],
+            media: updated.media ?? [],
+            category: updated.category ?? 'Essentials',
+            shortDesc: updated.shortDesc ?? '',
+            description: updated.desc ?? '',
+          },
+        },
+      ).catch(() => null);
     }
 
     if (removedAssets.length > 0) {
@@ -1720,6 +2032,19 @@ const syncProductMediaLegacy = (product) => {
   product.gallery = legacy.gallery;
 };
 
+/** Partner media is a material change and must go back through admin review. */
+export const resetPartnerApprovalForMedia = (product) => {
+  if (product?.supplierType !== 'partner') return false;
+  if (product.approvalStatus === 'draft' && product.status === 'draft') return false;
+  product.approvalStatus = 'draft';
+  product.status = 'draft';
+  product.submittedAt = null;
+  product.reviewedAt = null;
+  product.reviewedBy = null;
+  product.rejectionReason = '';
+  return true;
+};
+
 export const uploadProductMedia = async (req, res) => {
   const product = await ProductModel.findById(req.params.id);
   let stored = null;
@@ -1764,7 +2089,15 @@ export const uploadProductMedia = async (req, res) => {
     }
     product.media.push(media);
     syncProductMediaLegacy(product);
+    const approvalReset = resetPartnerApprovalForMedia(product);
     await product.save();
+    if (approvalReset) {
+      await pausePublishedListings({
+        product,
+        reason: 'the supplier changed product media and a fresh admin approval is required',
+        eventKey: product.updatedAt ? new Date(product.updatedAt).getTime() : Date.now(),
+      }).catch(() => null);
+    }
     void recordAudit({
       actorId: req.auth?.partnerId,
       action: 'product.media.add',
@@ -1821,7 +2154,15 @@ export const deleteProductMedia = async (req, res) => {
     const resourceType = item.type === 'video' ? 'video' : 'image';
     item.deleteOne();
     syncProductMediaLegacy(product);
+    const approvalReset = resetPartnerApprovalForMedia(product);
     await product.save();
+    if (approvalReset) {
+      await pausePublishedListings({
+        product,
+        reason: 'the supplier changed product media and a fresh admin approval is required',
+        eventKey: product.updatedAt ? new Date(product.updatedAt).getTime() : Date.now(),
+      }).catch(() => null);
+    }
     if (publicId) {
       await productMediaStore().destroy(publicId, { resourceType }).catch(() => null);
     }
@@ -1875,14 +2216,14 @@ export const getAllProducts = async (req, res) => {
         city: cleanText(req.query.city, 120),
         area: cleanText(req.query.area, 120),
       };
-      const [products, total] = await Promise.all([
-        ProductModel.find(filter)
-          .select('-cogs -shippingCost -retailPrice -commissionable -costBreakdown -pricing -mentorBonus -supplierNetPrice -platformMargin -platformMarginRate')
-          .limit(500)
-          .lean(),
-        ProductModel.countDocuments(filter),
-      ]);
-      const ranked = sortProductsByProximity(products, buyer);
+      const products = await ProductModel.find(filter)
+        .select('-cogs -shippingCost -retailPrice -commissionable -costBreakdown -pricing -mentorBonus -supplierNetPrice -platformMargin -platformMarginRate')
+        .limit(500)
+        .lean();
+      const supplierIds = await activeSupplierIds(products);
+      const visibleProducts = products.filter((product) => productVisibleForSupplier(product, supplierIds));
+      const total = visibleProducts.length;
+      const ranked = sortProductsByProximity(visibleProducts, buyer);
       const page = ranked.slice(skip, skip + limit);
 
       if (q && total === 0 && mongoose.connection?.readyState === 1) {
@@ -1976,12 +2317,14 @@ export const listResaleProducts = async (req, res) => {
       .sort({ sortOrder: 1, createdAt: -1 })
       .lean();
 
+    const supplierIds = await activeSupplierIds(products);
+    const visibleProducts = products.filter((product) => productVisibleForSupplier(product, supplierIds));
     const buyer = {
       state: cleanText(req.query.state, 120),
       city: cleanText(req.query.city, 120),
       area: cleanText(req.query.area, 120),
     };
-    const ranked = sortProductsByProximity(products, buyer);
+    const ranked = sortProductsByProximity(visibleProducts, buyer);
     res.status(200).json({
       message: 'Resale products retrieved successfully!',
       data: ranked.map((product) => toPublicProduct(product, { includeResale: true })),
@@ -2013,6 +2356,16 @@ export const getProductById = async (req, res) => {
       .lean();
     if (!product) {
       return res.status(404).json({ message: 'Product not found', success: false });
+    }
+    if (product.supplierType === 'partner') {
+      const supplier = product.supplierId
+        ? await PartnersModel.findById(product.supplierId)
+          .select('accountState kycStatus suspendedAt')
+          .lean()
+        : null;
+      if (!supplier || !partnerCanSell(supplier)) {
+        return res.status(404).json({ message: 'Product not found', success: false });
+      }
     }
     res.set('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
     res.status(200).json({
@@ -2138,6 +2491,15 @@ export const Savecart = async (req, res) => {
             success: false,
           });
         }
+        const supplier = await PartnersModel.findById(supplierId)
+          .select('accountState kycStatus suspendedAt')
+          .lean();
+        if (!supplier || !partnerCanSell(supplier)) {
+          return res.status(409).json({
+            message: `Product "${product.name ?? 'item'}" is no longer available. Remove it and try again.`,
+            success: false,
+          });
+        }
         supplierIds.add(String(supplierId));
       } else {
         hasPlatformProduct = true;
@@ -2147,14 +2509,19 @@ export const Savecart = async (req, res) => {
         ? Math.max(Number(product.supplierNetPrice) || 0, 0)
         : Math.max(Number(product.cogs) || 0, 0);
       const shippingCost = Math.max(Number(product.shippingCost) || 0, 0);
-      const commissionable = product.commissionable !== false && cogs > 0;
+      const commissionable = isCommissionablePurchase({
+        saleMode: lineMode,
+        productCommissionable: product.commissionable,
+        cogs,
+        resaleEnabled: resalePurchasesCommissionable(),
+      });
       const stockTracked = isStockTracked(product);
       const productId = String(product._id);
       const platformMargin = supplierType === 'partner'
         ? Math.max(Number(product.platformMargin) || 0, 0)
         : Math.max(unitPrice - cogs - shippingCost, 0);
-      const lineCommission = supplierType === 'partner'
-        ? Math.max(Number(product.pricing?.commission) || (commissionable ? platformMargin * 0.185 : 0), 0)
+      const lineCommission = supplierType === 'partner' && commissionable
+        ? Math.max(Number(product.pricing?.commission) || platformMargin * 0.185, 0)
         : 0;
 
       totalCost += unitPrice * quantity;

@@ -10,7 +10,7 @@ import { sendSuccess } from '../../../shared/http/sendSuccess.js';
 import { ValidationException } from '../../../shared/domain/AppError.js';
 import { env } from '../../../shared/config/env.js';
 import { recordAudit } from '../../audit/index.js';
-import { buildImageStore } from '../../settings/infrastructure/CloudinaryClient.js';
+import { buildImageStore, publicIdFromUrl } from '../../settings/infrastructure/CloudinaryClient.js';
 import { logger } from '../../../shared/observability/logger.js';
 import { StoreRepository } from '../infrastructure/Store.mongo.repository.js';
 import { StoreOrderRepository } from '../infrastructure/StoreOrder.mongo.repository.js';
@@ -89,7 +89,16 @@ export const buildStoreRouter = (deps = {}) => {
     auth,
     validate({ body: StoreUpdateSchema }),
     asyncHandler(async (req, res) => {
+      const previous = await repo.getMyStore(req.auth.partnerId);
       const data = await repo.updateMyStore(req.auth.partnerId, req.validated.body);
+      for (const kind of ['logo', 'banner']) {
+        if (req.validated.body[kind] === undefined) continue;
+        const oldUrl = previous.store?.[kind];
+        const newUrl = data?.[kind];
+        if (!oldUrl || oldUrl === newUrl) continue;
+        const publicId = publicIdFromUrl(oldUrl);
+        if (publicId) await images.destroy(publicId).catch(() => null);
+      }
       void audit({
         actorId: req.auth.partnerId,
         action: 'store.update',
@@ -275,6 +284,24 @@ export const buildStoreRouter = (deps = {}) => {
         detail: { status: data.status, retailPrice: data.retailPrice },
       });
       return sendSuccess(res, { message: 'Listing updated', data });
+    }),
+  );
+
+  router.delete(
+    '/me/products/:id',
+    auth,
+    listingLimit,
+    listingHourLimit,
+    validate({ params: StoreProductParamsSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await repo.deleteProduct(req.auth.partnerId, req.validated.params.id);
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.product.delete',
+        targetType: 'store-product',
+        targetId: data.id,
+      });
+      return sendSuccess(res, { message: 'Listing removed', data });
     }),
   );
 

@@ -1,6 +1,6 @@
 # Ora — business coach + support operator
 
-Last verified: 2026-11-09
+Last verified: 2026-12-10
 
 Ora is the platform upline for every member. It combines:
 
@@ -74,6 +74,25 @@ Open-page cards do not need approval.
 | `ora.chat` | `/dashboard/ora` |
 
 The source of truth is `src/modules/ora/domain/Ora.capabilities.js`.
+
+## Commerce policies Ora must state consistently
+
+- Store sales earn **reseller margin only**; they do not create team/upline
+  commission.
+- New store orders use `paymentFeePolicy: platform`: MarketSpase absorbs actual
+  Paystack fee variance and protects the quoted reseller margin. Legacy orders
+  keep their old behaviour.
+- Wholesale/resale stock purchases are trade capital and are **not
+  commissionable by default** (`PRODUCT_COMMISSION_RESALE_ENABLED=false`).
+- Store escrow releases after delivery plus the return window
+  (`STORE_ESCROW_HOLD_DAYS`, default 7).
+- Supplier-product escrow releases after fulfilment plus the buyer-protection
+  window (`PRODUCT_ESCROW_HOLD_DAYS`, default 7).
+- Mixed-supplier store carts split into one order/payment per supplier group;
+  delivery is charged per group.
+- Partner products need admin approval before catalog/resale visibility.
+  Material/media changes reset approval and pause published listings until the
+  product is approved and republished.
 
 ## Executable actions
 

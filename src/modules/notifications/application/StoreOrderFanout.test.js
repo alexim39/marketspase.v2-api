@@ -93,6 +93,90 @@ describe('StoreOrderFanoutUseCase', () => {
     assert.equal(handlers.size, 0);
   });
 
+  it('notifies partner and supplier when store escrow is released', async () => {
+    const delivery = makeDelivery();
+    const fanout = new StoreOrderFanoutUseCase({
+      delivery,
+      partners: { findById: async (id) => ({ ...partner, id }) },
+    });
+    const result = await fanout.notifyEscrowReleased({
+      orderId: 'o1',
+      orderNumber: 'MS-1',
+      partnerId: 'p1',
+      partnerAmount: 900,
+      supplierId: 's1',
+      supplierAmount: 5000,
+    });
+
+    assert.equal(result.status, 'notified');
+    assert.equal(delivery.calls.length, 2);
+    assert.equal(delivery.calls[0].item.key, 'store-escrow-released:o1:partner');
+    assert.match(delivery.calls[0].item.body, /reseller margin/);
+    assert.equal(delivery.calls[1].recipientId, 's1');
+    assert.equal(delivery.calls[1].item.key, 'store-escrow-released:o1:supplier');
+    assert.match(delivery.calls[1].item.body, /supplier payout/);
+  });
+
+  it('does not double-notify when the store owner is the supplier', async () => {
+    const delivery = makeDelivery();
+    const fanout = new StoreOrderFanoutUseCase({
+      delivery,
+      partners: { findById: async () => partner },
+    });
+    await fanout.notifyEscrowReleased({
+      orderId: 'o1',
+      orderNumber: 'MS-1',
+      partnerId: 'p1',
+      partnerAmount: 900,
+      supplierId: 'p1',
+      supplierAmount: 5000,
+    });
+    assert.equal(delivery.calls.length, 1);
+  });
+
+  it('warns the store owner when the last listing stock is sold', async () => {
+    const delivery = makeDelivery();
+    const fanout = new StoreOrderFanoutUseCase({
+      delivery,
+      partners: { findById: async () => partner },
+    });
+    const result = await fanout.notifyStockDepleted({
+      listingId: 'l1',
+      partnerId: 'p1',
+      productName: 'Custom Cap',
+      orderId: 'o1',
+      orderNumber: 'MS-1',
+    });
+    assert.equal(result.status, 'notified');
+    assert.equal(delivery.calls[0].item.key, 'store-listing-stock-zero:l1:o1');
+    assert.match(delivery.calls[0].item.title, /Out of stock/);
+    assert.equal(delivery.calls[0].item.link, '/dashboard/products/my-store');
+  });
+
+  it('subscribes to escrow release and stock depletion events', async () => {
+    const handlers = new Map();
+    const events = {
+      on: (name, fn) => {
+        handlers.set(name, fn);
+        return () => handlers.delete(name);
+      },
+    };
+    const delivery = makeDelivery();
+    const unsubscribe = subscribeStoreOrderFanout({
+      events,
+      delivery,
+      partners: { findById: async () => partner },
+    });
+    assert.ok(handlers.has('store.order.escrow-released'));
+    assert.ok(handlers.has('store.listing.stock-depleted'));
+    await handlers.get('store.listing.stock-depleted')({
+      listingId: 'l1', partnerId: 'p1', productName: 'Cap', orderId: 'o1', orderNumber: 'MS-1',
+    });
+    assert.equal(delivery.calls.length, 1);
+    unsubscribe();
+    assert.equal(handlers.size, 0);
+  });
+
   it('notifies the partner and emails the customer on a refund', async () => {
     const delivery = makeDelivery();
     const mails = [];

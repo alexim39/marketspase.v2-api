@@ -38,6 +38,7 @@ export const StoreUpdateSchema = z.object({
 
 export const StoreProductUpdateSchema = z.object({
   retailPrice: z.coerce.number().min(0.01).max(100000000).optional(),
+  stock: z.coerce.number().int().min(0).max(1000000).optional(),
   status: z.enum(['draft', 'published', 'paused']).optional(),
 });
 

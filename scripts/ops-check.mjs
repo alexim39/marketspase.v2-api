@@ -19,6 +19,7 @@ import 'dotenv/config';
 import mongoose from 'mongoose';
 import { JobRunModel, jobsHealth } from '../src/jobs/job-health.js';
 import { evaluateOpsHealth, opsThresholds } from '../src/jobs/ops-health.js';
+import { collectCommerceSnapshot } from '../src/jobs/commerce-health.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STUCK_LOCK_MS = 5 * 60 * 1000;
@@ -142,6 +143,7 @@ const main = async () => {
   let outbox = {};
   let locks = {};
   let jobs = [];
+  let commerce = {};
 
   if (!apiOnly) {
     if (!mongoUri) {
@@ -153,10 +155,11 @@ const main = async () => {
       autoIndex: false,
     });
     const db = mongoose.connection.db;
-    [outbox, locks, jobs] = await Promise.all([
+    [outbox, locks, jobs, commerce] = await Promise.all([
       readOutbox(db, now),
       readLocks(db, now),
       jobsHealth(JobRunModel, now),
+      collectCommerceSnapshot(db, { now, sampleLimit: 3 }),
     ]);
   }
 
@@ -167,6 +170,7 @@ const main = async () => {
     locks,
     jobs,
     health,
+    commerce,
   });
 
   if (asJson) {

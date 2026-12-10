@@ -203,6 +203,85 @@ export class StoreOrderFanoutUseCase {
       return { status: 'failed', error: error?.message ?? String(error) };
     }
   }
+
+  /** Notify the store owner and the product supplier when escrow matures. */
+  async notifyEscrowReleased({
+    orderId, orderNumber, partnerId, partnerAmount, supplierId, supplierAmount, currency = 'NGN',
+  }) {
+    try {
+      const reference = String(orderNumber ?? '').trim() || 'your order';
+      const partner = await this.partners.findById(partnerId).catch(() => null);
+      const partnerValue = Number(partnerAmount ?? 0).toLocaleString('en-NG');
+      const reports = [];
+      reports.push(await this.delivery.deliver({
+        recipientId: partnerId,
+        contact: { email: partner?.email ?? null, phone: partner?.phone ?? null },
+        item: {
+          category: 'system',
+          priority: 'medium',
+          title: `Store earnings released: ${reference}`,
+          body: `The return window ended. ${currency} ${partnerValue} reseller margin was released to your wallet.`,
+          icon: 'payments',
+          link: '/dashboard/products/store-orders',
+          key: `store-escrow-released:${orderId}:partner`,
+        },
+      }).catch((error) => ({ inApp: 'failed', error: error?.message })));
+
+      if (supplierId && String(supplierId) !== String(partnerId) && Number(supplierAmount) > 0) {
+        const supplier = await this.partners.findById(supplierId).catch(() => null);
+        const supplierValue = Number(supplierAmount ?? 0).toLocaleString('en-NG');
+        reports.push(await this.delivery.deliver({
+          recipientId: supplierId,
+          contact: { email: supplier?.email ?? null, phone: supplier?.phone ?? null },
+          item: {
+            category: 'system',
+            priority: 'medium',
+            title: `Supplier payout released: ${reference}`,
+            body: `The return window ended. ${currency} ${supplierValue} supplier payout was released to your wallet.`,
+            icon: 'payments',
+            link: '/dashboard/wallet/history',
+            key: `store-escrow-released:${orderId}:supplier`,
+          },
+        }).catch((error) => ({ inApp: 'failed', error: error?.message })));
+      }
+
+      const notified = reports.some((report) => (
+        report?.inApp === 'created' || report?.inApp === 'deduped'
+      ));
+      return { status: notified ? 'notified' : 'skipped', reports };
+    } catch (error) {
+      return { status: 'failed', error: error?.message ?? String(error) };
+    }
+  }
+
+  /** Tell the store owner when a paid order takes the listing to zero stock. */
+  async notifyStockDepleted({
+    listingId, partnerId, productName, orderId, orderNumber,
+  }) {
+    try {
+      const partner = await this.partners.findById(partnerId).catch(() => null);
+      const reference = String(orderNumber ?? orderId ?? '').trim();
+      const report = await this.delivery.deliver({
+        recipientId: partnerId,
+        contact: { email: partner?.email ?? null, phone: partner?.phone ?? null },
+        item: {
+          category: 'system',
+          priority: 'high',
+          title: `Out of stock: ${String(productName ?? 'listing').slice(0, 90)}`,
+          body: `Order ${reference || 'a paid order'} took the last unit on this listing. Add stock and republish so customers can keep ordering.`,
+          icon: 'inventory_2',
+          link: '/dashboard/products/my-store',
+          key: `store-listing-stock-zero:${listingId}:${orderId}`,
+        },
+      });
+      return {
+        status: report.inApp === 'created' || report.inApp === 'deduped' ? 'notified' : 'skipped',
+        report,
+      };
+    } catch (error) {
+      return { status: 'failed', error: error?.message ?? String(error) };
+    }
+  }
 }
 
 const escapeHtml = (value) => String(value ?? '')
@@ -226,6 +305,12 @@ export const subscribeStoreOrderFanout = ({ events, delivery, partners, mail = n
     fanout.notifyCustomerStatus({ ...payload, status: 'delivered' })
   ));
   const offRefunded = events.on(STORE_EVENTS.ORDER_REFUNDED, (payload) => fanout.notifyRefunded(payload));
+  const offEscrowReleased = events.on(STORE_EVENTS.ORDER_ESCROW_RELEASED, (payload) => (
+    fanout.notifyEscrowReleased(payload)
+  ));
+  const offStockDepleted = events.on(STORE_EVENTS.LISTING_STOCK_DEPLETED, (payload) => (
+    fanout.notifyStockDepleted(payload)
+  ));
   const offReturnRequested = events.on(STORE_EVENTS.RETURN_REQUESTED, (payload) => (
     fanout.notifyReturnRequested(payload)
   ));
@@ -238,6 +323,8 @@ export const subscribeStoreOrderFanout = ({ events, delivery, partners, mail = n
     offDelivered();
     offAutoDelivered();
     offRefunded();
+    offEscrowReleased();
+    offStockDepleted();
     offReturnRequested();
     offReturnDecided();
   };

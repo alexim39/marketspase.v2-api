@@ -1,6 +1,6 @@
 # MarketSpase Operations Runbook
 
-Last updated: 2026-11-09
+Last updated: 2026-12-10
 
 This is the on-call guide for the API in `api/`. It covers deploy order,
 health checks, the alert thresholds used by `npm run ops:check`, and the
@@ -155,6 +155,18 @@ All values are defaults; override with the env names in `.env.example`.
 | `PAYSTACK_BREAKER_OPEN` | breaker state `open` | critical | Payment provider failing |
 | `PROVIDER_BREAKER_OPEN` | any other breaker `open` | warn | SMS/email/AI provider failing |
 | `SLOW_QUERIES` | slow queries in 15 min >= 5 / 25 | warn / critical | Query-path regression |
+| `PRODUCT_ESCROW_HELD` | held supplier escrows >= 50 / 250 | warn / critical | Supplier escrow exposure is growing |
+| `ESCROW_MISSING_RELEASE` | held escrows without release date >= 1 / 5 | warn / critical | Escrow can never release without a schedule |
+| `ESCROW_MISSING_AMOUNT` | held supplier escrows without payout amount >= 1 / 5 | warn / critical | Supplier would receive nothing |
+| `ESCROW_OVERDUE` | past release date but still held >= 1 / 5 | warn / critical | Release job is failing or stalled |
+| `ESCROW_RELEASE_FAILURES` | failures in last job run >= 1 / 3 | warn / critical | Money is stuck in escrow |
+| `INVALID_ESCROW_LEDGER` | unknown ledger types >= 1 / 5 | warn / critical | Settlement wrote a type the schema does not allow |
+| `STOCK_OVERHANG` | products with listed stock above supplier stock >= 1 / 10 | warn / critical | Reseller listings can over-promise inventory |
+| `INVALID_PUBLISHED_LISTINGS` | published but catalog not sellable >= 1 / 10 | warn / critical | Supplier suspension or approval drift |
+| `SUSPENDED_SUPPLIER_PRODUCTS` | live products with bad suppliers >= 1 / 5 | warn / critical | Visibility filter or suspension missed a product |
+| `MISSING_PRODUCT_REFS` | orders/listings pointing at missing products >= 1 / 5 | warn / critical | History or checkout line is orphaned |
+| `ZERO_MARGIN_ORDERS` | paid store orders with zero reseller margin >= 1 / 5 | warn / critical | Pricing or fee policy regression |
+| `SPLIT_CHECKOUT_PARTIAL_FAILURES` | split checkout failed after earlier orders (24h) >= 1 / 3 | warn / critical | Sequential per-supplier checkout stopped midway |
 
 `/health` also exposes `checks.slowQueries` with `thresholdMs`, `recent`
 and `maxMs` (no collection names on the public endpoint). The admin-only
@@ -454,6 +466,31 @@ idempotent and every execution writes an `ora.action.execute` audit event.
   deletes are soft deletes and can be restored from the admin recycle bin.
 
 ---
+
+### 4.10 Commerce integrity alerts
+
+`npm run ops:check` also reads a commerce snapshot: supplier escrow, store
+escrow, listing/supplier stock drift, invalid published listings, orphaned
+product references and zero-margin orders. Start with the read-only audit:
+
+```bash
+npm run audit:commerce
+npm run audit:commerce -- --json
+```
+
+The audit defaults to dry-run. To schedule missing escrow release dates and
+mark legacy paid store orders with the old `partner` fee policy:
+
+```bash
+npm run audit:commerce -- --apply-safe
+```
+
+Safe backfill never changes prices, stock, order statuses or approvals. Inspect
+the dry-run first. For overdue or missing escrow, check the
+`product-escrow-release` and `store-escrow-release` job health and the
+`jobruns.lastSummary.failed` count. A stock-overhang alert is informational:
+checkout still reserves supplier stock transactionally, but reseller listings
+should be paused or reduced so the storefront does not over-promise inventory.
 
 ## 5. Routine checks
 

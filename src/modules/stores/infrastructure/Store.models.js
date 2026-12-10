@@ -203,6 +203,8 @@ const storeOrderItemSchema = new mongoose.Schema(
     unitPriceKobo: { type: Number, min: 0, required: true },
     quantity: { type: Number, min: 1, required: true },
     lineTotalKobo: { type: Number, min: 0, required: true },
+    /** True when checkout decremented the supplier's catalog stock. */
+    productStockTracked: { type: Boolean, default: false },
   },
   { _id: false },
 );
@@ -277,6 +279,12 @@ const storeOrderSchema = new mongoose.Schema(
       serviceFeeKobo: { type: Number, min: 0, default: 0 },
       serviceFeePercent: { type: Number, min: 0, default: 0 },
       paymentFeeKobo: { type: Number, min: 0, default: 0 },
+      /** New orders keep the quoted partner margin; platform absorbs fee variance. */
+      paymentFeePolicy: {
+        type: String,
+        enum: ['platform', 'partner'],
+        default: 'partner',
+      },
       partnerPendingKobo: { type: Number, min: 0, default: 0 },
       supplierAmountKobo: { type: Number, min: 0, default: 0 },
       platformMarginKobo: { type: Number, min: 0, default: 0 },
@@ -302,6 +310,13 @@ const storeOrderSchema = new mongoose.Schema(
       type: String,
       enum: ['pending_payment', 'paid', 'processing', 'shipped', 'delivered', 'cancelled', 'refunded'],
       default: 'pending_payment',
+      index: true,
+    },
+    /** Store sales are reseller-margin only; commission accrual is explicit opt-in. */
+    commissionPolicy: {
+      type: String,
+      enum: ['none', 'store-referral'],
+      default: 'none',
       index: true,
     },
     stockReserved: { type: Boolean, default: false },
@@ -405,7 +420,17 @@ const storeEscrowLedgerSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['customer_payment', 'service_fee', 'payment_fee', 'partner_pending', 'partner_release', 'refund'],
+      enum: [
+      'customer_payment',
+      'service_fee',
+      'payment_fee',
+      'partner_pending',
+      'partner_release',
+      'supplier_pending',
+      'supplier_release',
+      'platform_margin',
+      'refund',
+    ],
       required: true,
     },
     amountKobo: { type: Number, required: true },
