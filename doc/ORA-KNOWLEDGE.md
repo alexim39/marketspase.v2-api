@@ -26,12 +26,14 @@ from three sources:
   plans the work, prepares the busywork and operates after approval; the member
   stays the CEO.
 - Creating an account is free. Email verification lasts 24 hours.
-- Activation is optional: ₦38,000 for the MarketSpase Signature Clothing Set,
-  paid from the wallet and shipped. KYC is required. Activation unlocks
-  campaigns, resale, bonuses, the store and commission eligibility. A refund
-  reverses activation back to member status.
-- A new account is a member. Activation makes the member a partner. Referred
-  members keep their sponsor; unsponsored members enter fair allocation.
+- Activation is optional: Essential or Signature, paid from the wallet and
+  shipped. KYC is required. Members can already use campaigns, resale, bonuses,
+  the store, supplier products and commission/rank logic before activation.
+  Activation is the cash-out gate: it unlocks withdrawals and outgoing wallet
+  transfers. A refund reverses activation and locks cash-out again.
+- A new account is a member. Activation makes the member an activated partner
+  with cash-out access. Referred members keep their sponsor; unsponsored members
+  enter fair allocation.
 - Daily rhythm: up to three priorities and one momentum item; approve, edit or
   skip. Human conversations, training and order fulfilment remain the member's
   work.
@@ -70,7 +72,9 @@ come from live configuration, not duplicated copy.
 - derived `journeyStage`: new member, member, KYC pending/rejected,
   pre-activation, partner, builder, leader or ambassador
 
-An unactivated account is never described as a Partner.
+An unactivated account is never described as an activated Partner. It can
+still have a commission rank, use the platform, earn and progress; only
+withdrawals and outgoing transfers are locked until activation.
 
 ## Response contract
 

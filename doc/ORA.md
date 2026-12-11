@@ -82,6 +82,10 @@ The source of truth is `src/modules/ora/domain/Ora.capabilities.js`.
   a network-marketing commission model tied to product activity.** Drop-shipping
   applies to approved partner-supplied products; platform-owned products and
   store stock use other fulfilment paths.
+- Members can use the full commercial platform and earn commissions, bonuses
+  and rank progression before activation. KYC is still required for commerce.
+- Activation is the **cash-out gate**: non-activated members cannot withdraw or
+  send outgoing wallet transfers. Incoming transfers are allowed.
 - Store sales earn **reseller margin only**; they do not create team/upline
   commission.
 - New store orders use `paymentFeePolicy: platform`: MarketSpase absorbs actual

@@ -176,6 +176,22 @@ describe('CreateTransferUseCase', () => {
     assert.equal(fakes.transactionRows.length, 0);
   });
 
+  it('blocks verified members from sending money until activation', async () => {
+    const sender = person({ accountState: 'member', kycStatus: 'verified' });
+    const fakes = buildFakes({ sender });
+    const usecase = new CreateTransferUseCase(fakes);
+    await assert.rejects(
+      () => usecase.execute({
+        senderId: sender._id,
+        recipient: '@ada',
+        amountNgn: 1_000,
+        idempotencyKey: 'transfer-key-member',
+      }),
+      /Activate your partner account/i,
+    );
+    assert.equal(fakes.transactionRows.length, 0);
+  });
+
   it('blocks senders who have not completed KYC', async () => {
     const sender = person({ kycStatus: 'pending' });
     const fakes = buildFakes({ sender });

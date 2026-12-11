@@ -34,6 +34,7 @@
     "audit:upline": "node scripts/check-single-upline.mjs",
     "audit:legacy": "node scripts/legacy-route-audit.mjs",
     "audit:commerce": "node scripts/audit-commerce.mjs",
+    "audit:members": "node scripts/audit-member-access.mjs",
     "ops:check": "node scripts/ops-check.mjs"
   },
   "author": "Imenwo Alex",

@@ -18,6 +18,7 @@ const baseStore = (store) => ({
   id: String(store._id),
   slug: store.slug,
   name: store.name || store.slug,
+  tagline: store.tagline ?? '',
   logo: store.logo ?? '',
   banner: store.banner ?? '',
   status: store.status,

@@ -45,6 +45,48 @@ const completeness = (d) => {
   return { done, total: checks.length, pct: Math.round((done / checks.length) * 100) };
 };
 
+// Mongo equivalent of the six checks above, so completeness filtering happens
+// before pagination instead of trimming an already-paged list.
+const nonEmptyText = (input) => ({
+  $gt: [{ $strLenCP: { $trim: { input } } }, 0],
+});
+const textField = (path) => nonEmptyText({ $ifNull: [`$${path}`, ''] });
+const coalescedTextField = (first, fallback) => nonEmptyText({
+  $ifNull: [`$${first}`, { $ifNull: [`$${fallback}`, ''] }],
+});
+const listField = (path) => ({
+  $gt: [
+    {
+      $size: {
+        $filter: {
+          input: { $ifNull: [`$${path}`, []] },
+          as: 'line',
+          cond: nonEmptyText({ $ifNull: ['$$line', ''] }),
+        },
+      },
+    },
+    0,
+  ],
+});
+const completenessScore = {
+  $add: [
+    { $cond: [textField('headline'), 1, 0] },
+    { $cond: [textField('subHeadline'), 1, 0] },
+    { $cond: [coalescedTextField('aboutStory', 'bio'), 1, 0] },
+    { $cond: [textField('testimonial'), 1, 0] },
+    { $cond: [listField('opportunityPoints'), 1, 0] },
+    { $cond: [coalescedTextField('whatsappGroupLink', 'whatsappChatLink'), 1, 0] },
+  ],
+};
+const statusExpression = (status) => {
+  if (status === 'complete') return { $gte: [completenessScore, 5] };
+  if (status === 'partial') {
+    return { $and: [{ $gte: [completenessScore, 1] }, { $lt: [completenessScore, 5] }] };
+  }
+  if (status === 'empty') return { $eq: [completenessScore, 0] };
+  return null;
+};
+
 /**
  * GET /v1/admin/pages — public-page moderation desk.
  * Lists partners with landing completeness + public path.
@@ -58,18 +100,31 @@ export class ListPublicPagesUseCase {
     const lim = Math.min(Math.max(Number(limit) || 25, 1), 100);
     const sk = Math.max(Number(skip) || 0, 0);
     const needle = String(q ?? '').trim().slice(0, 80);
-    const filter = {};
+    const baseFilter = {};
     if (needle) {
       const rx = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ username: rx }, { name: rx }, { surname: rx }, { email: rx }];
+      baseFilter.$or = [{ username: rx }, { name: rx }, { surname: rx }, { email: rx }];
     }
-    const [rows, total] = await Promise.all([
+    const selected = statusExpression(status);
+    const filter = selected ? { ...baseFilter, $expr: selected } : baseFilter;
+    const completeFilter = { ...baseFilter, $expr: { $gte: [completenessScore, 5] } };
+    const partialFilter = {
+      ...baseFilter,
+      $expr: { $and: [{ $gte: [completenessScore, 1] }, { $lt: [completenessScore, 5] }] },
+    };
+    const emptyFilter = { ...baseFilter, $expr: { $eq: [completenessScore, 0] } };
+
+    const [rows, total, complete, partial, empty] = await Promise.all([
       this.partners.find(filter).sort({ updatedAt: -1 }).skip(sk).limit(lim)
         .select(['username', 'name', 'surname', 'email', 'jobTitle', ...LANDING_FIELDS, 'updatedAt'].join(' '))
         .lean().catch(() => []),
       this.partners.countDocuments(filter).catch(() => 0),
+      this.partners.countDocuments(completeFilter).catch(() => 0),
+      this.partners.countDocuments(partialFilter).catch(() => 0),
+      this.partners.countDocuments(emptyFilter).catch(() => 0),
     ]);
-    let items = (rows ?? []).map((d) => {
+
+    const items = (rows ?? []).map((d) => {
       const c = completeness(d);
       const socials = ['facebookPage', 'linkedinPage', 'youtubePage', 'instagramPage', 'tiktokPage', 'twitterPage']
         .filter((k) => filled(d[k])).length;
@@ -88,10 +143,7 @@ export class ListPublicPagesUseCase {
         updatedAt: d.updatedAt ?? null,
       };
     });
-    if (status === 'complete') items = items.filter((r) => r.completeness >= 80);
-    else if (status === 'partial') items = items.filter((r) => r.completeness > 0 && r.completeness < 80);
-    else if (status === 'empty') items = items.filter((r) => r.completeness === 0);
-    return { items, total };
+    return { items, total, counts: { complete, partial, empty } };
   }
 }
 

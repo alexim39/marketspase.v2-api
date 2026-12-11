@@ -54,16 +54,18 @@ describe('campaign allocation gates', () => {
     assert.equal(campaignInFlight(campaign({ flight: { startAt: new Date('2026-11-01T00:00:00Z'), endAt: new Date('2026-11-02T00:00:00Z') } }), now), false);
   });
 
-  it('requires activated, verified, unsuspended partners who are not already sponsored', () => {
+  it('requires verified, unsuspended accounts who are not already sponsored', () => {
     assert.equal(partnerEligibleForAllocation(partner()), true);
-    assert.equal(partnerEligibleForAllocation(partner({ accountState: 'member' })), false);
+    assert.equal(partnerEligibleForAllocation(partner({ accountState: 'member' })), true);
+    assert.equal(partnerEligibleForAllocation(partner({ accountState: 'member', kycStatus: 'pending' })), false);
     assert.equal(partnerEligibleForAllocation(partner({ kycStatus: 'pending' })), false);
     assert.equal(partnerEligibleForAllocation(partner({ suspendedAt: new Date() })), false);
     assert.equal(partnerEligibleForAllocation(partner({ partnerOf: 'sponsor-1' })), false);
   });
 
-  it('campaign owners must be activated and KYC verified but may have their own upline', () => {
+  it('campaign owners must be KYC verified but may have their own upline or be members', () => {
     assert.equal(ownerEligibleForCampaign(partner({ partnerOf: 'owner-9' })), true);
+    assert.equal(ownerEligibleForCampaign(partner({ accountState: 'member' })), true);
     assert.equal(ownerEligibleForCampaign(partner({ kycStatus: 'pending' })), false);
   });
 

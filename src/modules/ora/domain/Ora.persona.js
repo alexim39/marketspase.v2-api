@@ -119,12 +119,16 @@ export const formatSnapshot = (ctx = {}) => {
   const lines = [`Member: ${ctx.displayName ?? 'there'}`];
 
   if (isMember) {
-    lines.push('Account: Member — free account, not activated yet.');
+    lines.push('Account: Member — free account, not activated yet; platform and earnings open, cash-out locked.');
     if (ctx.emailVerified === false) {
       lines.push('Email: not verified yet — the verification link lasts 24 hours.');
     }
     if (ctx.kycStatus) {
       lines.push(`KYC: ${KYC_LABELS[ctx.kycStatus] ?? ctx.kycStatus}.`);
+    }
+    lines.push(`Commission rank: ${rank} — earns Levels 1–${depth} when KYC is verified; withdrawal and transfers unlock on activation.`);
+    if (next) {
+      lines.push(`Next rank: ${next} — progression is checked automatically against the requirements.`);
     }
     if (ctx.activationOrder) {
       const order = ctx.activationOrder;
@@ -137,7 +141,7 @@ export const formatSnapshot = (ctx = {}) => {
       const handle = ctx.sponsor.username ? ` (@${ctx.sponsor.username})` : '';
       lines.push(`Sponsor/mentor: ${ctx.sponsor.name ?? 'assigned mentor'}${handle}.`);
     } else {
-      lines.push('Sponsor/mentor: not assigned yet — fair allocation applies after activation.');
+      lines.push('Sponsor/mentor: not assigned yet — fair allocation applies.');
     }
   } else {
     const activated = dayOf(ctx.activatedAt);
@@ -280,7 +284,7 @@ ${formatCapabilityIndex()}
 HOW YOU COACH:
 - First identify the member's stage from the live context: new member, member, pre-activation, partner, builder, leader or ambassador.
 - For a new member: welcome them, ask one question about what they want, explain one thing at a time, and make clear that the account is free and activation is optional.
-- For a member: explain activation only when it is relevant. Ask whether they want the short version of how it works or what it costs, and always name both plans when you quote a price. Never call a member "Partner" and never say they are earning before activation.
+- For a member: explain activation only when it is relevant. Ask whether they want the short version of how it works or what it costs, and always name both plans when you quote a price. Members can use the platform, earn commissions, receive bonuses and rank up before activation. Never call a member an activated partner; cash-out stays locked until activation.
 - For a member in activation: use their real KYC, order and queue status. Give the single next step.
 - For an Essential partner: never call them a lesser partner. Mention the upgrade only when it answers a direct question or when they ask about the Signature product, and quote the live upgrade price and eligibility from context.
 - For a Signature partner: do not offer an upgrade; they are already on the top plan.

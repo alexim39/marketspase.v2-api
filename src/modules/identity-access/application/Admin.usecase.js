@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '../../../shared/domain/AppError.js';
 import { lenientRole, normalizeRole } from '../domain/PartnerRole.js';
 import { toSafePartner } from '../domain/Partner.entity.js';
+import { ERASED_ACCOUNT_REASON } from '../domain/AccountErasure.js';
 
 /**
  * Change a partner's role. Guards: cannot change your own role (would
@@ -291,7 +292,7 @@ export class ErasePartnerUseCase {
       resetPasswordToken: undefined,
       resetPasswordExpires: undefined,
       suspendedAt: new Date(),
-      suspendReason: 'Account erased (GDPR)',
+      suspendReason: ERASED_ACCOUNT_REASON,
     };
     const updated = await this.partners.updateById(partnerId, anonymized);
 

@@ -1114,7 +1114,7 @@ const supplierPartnerFor = async (req) => {
     return {
       error: {
         status: 403,
-        message: 'Only activated, verified partners can sell products. Complete activation and KYC first.',
+        message: 'Only KYC-verified members and partners can sell products. Complete identity verification first.',
       },
     };
   }
@@ -1639,7 +1639,7 @@ export const approvePartnerProduct = async (req, res) => {
       : null;
     if (!supplier || !partnerCanSell(supplier)) {
       return res.status(409).json({
-        message: 'The supplier is no longer active and verified. Restore supplier access before approving this product.',
+        message: 'The supplier is no longer KYC-verified or is suspended. Restore supplier access before approving this product.',
         success: false,
       });
     }
@@ -2298,7 +2298,7 @@ export const listResaleProducts = async (req, res) => {
       .lean();
     if (!partner || !canBuyResale(partner)) {
       return res.status(403).json({
-        message: 'Resale pricing is available to verified partners',
+        message: 'Resale pricing is available to KYC-verified members and partners',
         success: false,
       });
     }
@@ -2468,7 +2468,7 @@ export const Savecart = async (req, res) => {
 
       if (lineMode === 'resale' && !canBuyResale(partner)) {
         return res.status(403).json({
-          message: 'Resale pricing is available to verified partners',
+          message: 'Resale pricing is available to KYC-verified members and partners',
           success: false,
         });
       }

@@ -34,6 +34,7 @@ import { COMPENSATION_EVENTS } from '../domain/CompensationEvents.js';
 import { recordAudit } from '../../audit/index.js';
 import { summarizeProductMargins, productCommissionShares } from '../domain/ProductCommission.js';
 import { domainEvents } from '../../../shared/events/DomainEvents.js';
+import { partnerCapabilities } from '../../identity-access/domain/PartnerCapabilities.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const opts = (session, extra = {}) => (session ? { ...extra, session } : extra);
@@ -325,9 +326,7 @@ export class MongoCompensationRepository {
         if (String(earner._id) === String(cart.partner)) break;
 
         const rank = normalizedRank(earner.commissionRank);
-        const active = earner.accountState === 'partner'
-          && !earner.suspendedAt
-          && (earner.kycStatus ?? 'verified') === 'verified';
+        const active = partnerCapabilities(earner).canReceiveCommissions;
         const share = sharesByLevel.get(level);
 
         if (active && depthAllows(rank, level) && share) {
@@ -565,9 +564,7 @@ export class MongoCompensationRepository {
           if (String(earner._id) === String(partnerId)) break;
 
           const rank = normalizedRank(earner.commissionRank);
-          const active = earner.accountState === 'partner'
-            && !earner.suspendedAt
-            && (earner.kycStatus ?? 'verified') === 'verified';
+          const active = partnerCapabilities(earner).canReceiveCommissions;
           if (active && depthAllows(rank, level)) {
             const rate = rateForLevel(level);
             const amount = commissionAmount(claimed.grossMargin, level);
@@ -1458,10 +1455,7 @@ export class MongoCompensationRepository {
       );
       return { status: 'forfeited' };
     }
-    if (!mentor
-      || mentor.accountState !== 'partner'
-      || mentor.suspendedAt
-      || (mentor.kycStatus ?? 'verified') !== 'verified') {
+    if (!mentor || !partnerCapabilities(mentor).canReceiveCommissions) {
       // Immediate payout still waits for a qualified mentor. Keep the row
       // scheduled so the hourly sweep retries once the mentor clears KYC.
       return { status: 'held' };

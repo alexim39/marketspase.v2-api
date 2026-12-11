@@ -18,6 +18,15 @@ The wallet has two buckets:
 Withdrawable earnings stay unchanged: Paystack/manual deposits, product and
 growth commissions, mentor bonuses, store proceeds and payout refunds.
 
+## Activation cash-out gate
+
+KYC-verified members can earn and spend from the wallet before activation, but
+they cannot withdraw or send outgoing wallet transfers. Only an activated
+partner with verified KYC can withdraw or transfer out. Incoming transfers are
+allowed for members, but the funds stay in the wallet until activation. The API
+enforces this in `Withdrawal.usecases.js` and `Transfer.usecases.js`; the UI
+mirrors it with a clear activation message.
+
 ## Spending and refunds
 
 - `debitPartnerWallet` in `billing/application/Deposit.usecases.js` consumes

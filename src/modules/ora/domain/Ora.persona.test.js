@@ -45,7 +45,7 @@ test('Ora explains both plans and the lifetime upgrade without inflating them', 
   assert.match(prompt, /always name both plans when you quote a price/i);
 });
 
-test('Ora treats an unactivated account as a member, not a partner', () => {
+test('Ora treats an unactivated account as a member with cash-out locked', () => {
   const prompt = buildSystemPrompt({
     displayName: 'Bola',
     accountState: 'member',
@@ -53,7 +53,8 @@ test('Ora treats an unactivated account as a member, not a partner', () => {
   });
   assert.match(prompt, /Account: Member/);
   assert.match(prompt, /not activated yet/);
-  assert.doesNotMatch(prompt, /Commission rank:/);
+  assert.match(prompt, /cash-out locked/);
+  assert.match(prompt, /Commission rank:/);
 
   const greeting = greetingFor({ displayName: 'Bola', accountState: 'member' });
   assert.match(greeting, /member right now/);

@@ -1,9 +1,15 @@
-﻿import { ConflictException, NotFoundException, ValidationException } from '../../../shared/domain/AppError.js';
+﻿import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  ValidationException,
+} from '../../../shared/domain/AppError.js';
 import { seal } from '../../../shared/security/fieldCrypto.js';
 import { logger } from '../../../shared/observability/logger.js';
 import { PartnersModel, TransactionModel, runInTransaction } from '../infrastructure/Billing.models.js';
 import { markWithdrawalPaid, refundWithdrawal } from './PaystackPayout.usecases.js';
 import { debitWithdrawableWallet } from './Deposit.usecases.js';
+import { partnerCapabilities } from '../../identity-access/domain/PartnerCapabilities.js';
 
 const MIN_WITHDRAWAL_NGN = 100;
 const MAX_WITHDRAWAL_NGN = 1_000_000;
@@ -85,8 +91,22 @@ export class CreateWithdrawalUseCase {
       throw new ValidationException(`Maximum withdrawal is ₦${MAX_WITHDRAWAL_NGN.toLocaleString()}`);
     }
 
-    const wallet = await this.partners.findById(partnerId).select('balance bonusBalance').lean();
+    const wallet = await this.partners.findById(partnerId)
+      .select('balance bonusBalance accountState kycStatus suspendedAt')
+      .lean();
     if (!wallet) throw new NotFoundException('Partner not found');
+    const capabilities = partnerCapabilities(wallet);
+    if (capabilities.suspended) {
+      throw new ForbiddenException('Your account is suspended');
+    }
+    if (!capabilities.activated) {
+      throw new ForbiddenException(
+        'Activate your account with an Essential or Signature plan before withdrawing funds',
+      );
+    }
+    if (!capabilities.kycVerified) {
+      throw new ForbiddenException('Complete identity verification before withdrawing funds');
+    }
     const withdrawable = Math.max(0, Number(wallet.balance ?? 0) - Math.max(0, Number(wallet.bonusBalance ?? 0)));
     if (withdrawable < amount) {
       throw new ConflictException(

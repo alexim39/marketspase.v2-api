@@ -27,7 +27,6 @@ import {
   MIN_PROSPECTS,
   campaignBudgetRemaining,
   campaignCapacity,
-  isActivatedPartner,
   isKycVerified,
   ownerEligibleForCampaign,
   partnerEligibleForAllocation,
@@ -47,11 +46,19 @@ const bonusRefundFor = (campaign, refund) => Math.min(
 );
 const hasId = (value) => /^[a-fA-F0-9]{24}$/.test(objectId(value));
 
-/** Legacy partners predate accountState/kycStatus; missing values mean active + verified. */
-const activationEligibilityFilter = {
-  $and: [
-    { $or: [{ accountState: 'partner' }, { accountState: null }] },
-    { $or: [{ kycStatus: 'verified' }, { kycStatus: null }] },
+/**
+ * Commercial eligibility is KYC-only now. Legacy rows without a KYC stamp are
+ * trusted; an explicit member without one is not.
+ */
+const tradeEligibilityFilter = {
+  $or: [
+    { kycStatus: 'verified' },
+    {
+      $and: [
+        { $or: [{ kycStatus: null }, { kycStatus: { $exists: false } }] },
+        { accountState: { $ne: 'member' } },
+      ],
+    },
   ],
 };
 
@@ -167,12 +174,12 @@ export class MongoCampaignRepository {
 
   async assertOwnerEligible(partner) {
     if (!partner) throw new NotFoundException('Partner account not found');
-    if (!isActivatedPartner(partner)) {
-      throw new ForbiddenException('Activate your partner account before funding a campaign');
-    }
     if (partner.suspendedAt) throw new ForbiddenException('Suspended accounts cannot fund campaigns');
     if (!isKycVerified(partner)) {
-      throw new ForbiddenException('Identity verification must be verified before funding a campaign');
+      throw new ForbiddenException('Complete identity verification before funding a campaign');
+    }
+    if (!ownerEligibleForCampaign(partner)) {
+      throw new ForbiddenException('Your account cannot fund campaigns right now');
     }
   }
 
@@ -233,7 +240,7 @@ export class MongoCampaignRepository {
         {
           partnerId: ownerId,
           amountNgn: total,
-          filter: { suspendedAt: null, ...activationEligibilityFilter },
+          filter: { suspendedAt: null, ...tradeEligibilityFilter },
         },
         opts(session),
       );
@@ -604,7 +611,6 @@ export class MongoCampaignRepository {
     const owner = await this.findPartner(campaign.ownerId);
     if (!owner) return { campaign: null, reason: 'owner-missing' };
     if (owner.suspendedAt) return { campaign: null, reason: 'owner-suspended' };
-    if (!isActivatedPartner(owner)) return { campaign: null, reason: 'owner-not-activated' };
     if (!isKycVerified(owner)) return { campaign: null, reason: 'owner-kyc-not-verified' };
 
     const update = {
@@ -752,7 +758,6 @@ export class MongoCampaignRepository {
         const eligible = partnerEligibleForAllocation(partner);
         const reasons = [];
         if (!partner) reasons.push('Partner record missing');
-        if (partner && !isActivatedPartner(partner)) reasons.push('Not activated');
         if (partner?.suspendedAt) reasons.push('Suspended');
         if (partner && !isKycVerified(partner)) reasons.push(`KYC ${partner.kycStatus ?? 'not_started'}`);
         if (partner?.partnerOf) reasons.push('Already has an upline');
@@ -961,7 +966,7 @@ export class MongoCampaignRepository {
     }
     return runInTransaction(async (session) => {
       const owner = await PartnersModel.findOne(
-        { _id: ownerId, suspendedAt: null, ...activationEligibilityFilter },
+        { _id: ownerId, suspendedAt: null, ...tradeEligibilityFilter },
         null,
         opts(session),
       ).lean();
@@ -1036,7 +1041,7 @@ export class MongoCampaignRepository {
           _id: partnerId,
           suspendedAt: null,
           partnerOf: null,
-          ...activationEligibilityFilter,
+          ...tradeEligibilityFilter,
         },
         {
           $set: {

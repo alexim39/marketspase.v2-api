@@ -26,6 +26,7 @@ import {
   WalletTransferModel,
   runMoneyTransaction,
 } from '../infrastructure/Transfer.models.js';
+import { partnerCapabilities } from '../../identity-access/domain/PartnerCapabilities.js';
 
 const PARTNER_FIELDS = 'name surname username email phone balance bonusBalance accountState kycStatus suspendedAt role';
 
@@ -42,12 +43,16 @@ const findPartner = async (partners, partnerId, session = null, fields = PARTNER
 
 const assertCanSend = (sender) => {
   if (!sender) throw new NotFoundException('Account not found');
-  if (sender.suspendedAt) throw new ForbiddenException('Your account is suspended');
-  if (sender.accountState !== 'partner') {
+  const capabilities = partnerCapabilities(sender);
+  if (capabilities.suspended) throw new ForbiddenException('Your account is suspended');
+  if (!capabilities.activated) {
     throw new ForbiddenException('Activate your partner account before sending money');
   }
-  if (sender.kycStatus !== 'verified') {
+  if (!capabilities.kycVerified) {
     throw new ForbiddenException('Complete identity verification before sending money');
+  }
+  if (!capabilities.canTransferOut) {
+    throw new ForbiddenException('Activate your partner account before sending money');
   }
 };
 
@@ -108,17 +113,21 @@ export class GetTransferContextUseCase {
     const balanceNgn = Math.max(0, Number(sender.balance ?? 0));
     const bonusBalanceNgn = Math.max(0, Number(sender.bonusBalance ?? 0));
     const availableNgn = availableCash(sender);
+    const capabilities = partnerCapabilities(sender);
     let canSend = true;
     let reason = '';
-    if (sender.suspendedAt) {
+    if (capabilities.suspended) {
       canSend = false;
       reason = 'Your account is suspended.';
-    } else if (sender.accountState !== 'partner') {
+    } else if (!capabilities.activated) {
       canSend = false;
       reason = 'Activate your partner account to send money.';
-    } else if (sender.kycStatus !== 'verified') {
+    } else if (!capabilities.kycVerified) {
       canSend = false;
       reason = 'Complete identity verification to send money.';
+    } else if (!capabilities.canTransferOut) {
+      canSend = false;
+      reason = 'Activate your partner account to send money.';
     } else if (availableNgn < TRANSFER_LIMITS.minNgn) {
       canSend = false;
       reason = `You need at least ₦${TRANSFER_LIMITS.minNgn.toLocaleString()} in available cash.`;

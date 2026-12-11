@@ -1,4 +1,5 @@
 import { PartnersModel } from './Auth.models.js';
+import { ERASED_ACCOUNT_REASON, LIVE_ACCOUNT_FILTER } from '../domain/AccountErasure.js';
 
 const opts = (session) => (session ? { session } : {});
 const byId = (session) => (session ? { session } : {});
@@ -213,7 +214,7 @@ export class MongoPartnerRepository {
     const filter = {};
     // Erased accounts stay in the DB (ledger/audit trail) but leave the
     // directory view. Marker must match ErasePartnerUseCase's suspendReason.
-    if (hideErased) filter.suspendReason = { $ne: 'Account erased (GDPR)' };
+    if (hideErased) filter.suspendReason = { $ne: ERASED_ACCOUNT_REASON };
     if (q) {
       const escaped = String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const re = new RegExp(escaped, 'i');
@@ -259,16 +260,21 @@ export class MongoPartnerRepository {
   async platformStats({ now = new Date() } = {}) {
     const t = new Date(now).getTime();
     const since = (days) => new Date(t - days * 24 * 60 * 60 * 1000);
-    const role = (r) => PartnersModel.find({ role: r }).collation({ locale: 'en', strength: 2 }).countDocuments();
+    const role = (r) => PartnersModel
+      .find({ role: r, ...LIVE_ACCOUNT_FILTER })
+      .collation({ locale: 'en', strength: 2 })
+      .countDocuments();
+    // Erased accounts are tombstoned, not live people. Every headcount and
+    // suspension metric excludes them so the console matches the directory.
     const [total, new7d, new30d, user, leader, admin, suspended, members] = await Promise.all([
-      PartnersModel.countDocuments({}),
-      PartnersModel.countDocuments({ createdAt: { $gte: since(7) } }),
-      PartnersModel.countDocuments({ createdAt: { $gte: since(30) } }),
+      PartnersModel.countDocuments(LIVE_ACCOUNT_FILTER),
+      PartnersModel.countDocuments({ createdAt: { $gte: since(7) }, ...LIVE_ACCOUNT_FILTER }),
+      PartnersModel.countDocuments({ createdAt: { $gte: since(30) }, ...LIVE_ACCOUNT_FILTER }),
       role('user'),
       role('leader'),
       role('admin'),
-      PartnersModel.countDocuments({ suspendedAt: { $ne: null } }),
-      PartnersModel.countDocuments({ accountState: 'member' }),
+      PartnersModel.countDocuments({ suspendedAt: { $ne: null }, ...LIVE_ACCOUNT_FILTER }),
+      PartnersModel.countDocuments({ accountState: 'member', ...LIVE_ACCOUNT_FILTER }),
     ]);
     return {
       total,

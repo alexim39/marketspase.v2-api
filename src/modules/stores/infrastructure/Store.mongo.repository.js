@@ -165,14 +165,15 @@ export class StoreRepository {
       .select('name surname username storeSlug phone profileImage accountState kycStatus suspendedAt address');
     if (!partnerDoc) throw new NotFoundException('Partner not found');
     const partner = partnerDoc.toObject({ getters: true });
-    if (!partnerCapabilities(partner).canOpenStore) {
-      if (partner.accountState === 'member') {
-        throw new ValidationException('Store is available to active partners');
+    const capabilities = partnerCapabilities(partner);
+    if (!capabilities.canOpenStore) {
+      if (capabilities.suspended) {
+        throw new ValidationException('Suspended accounts cannot open a store');
       }
-      if ((partner.kycStatus ?? 'not_started') !== 'verified') {
+      if (!capabilities.kycVerified) {
         throw new ValidationException('Complete identity verification before opening a store');
       }
-      throw new ValidationException('Store is available to active partners');
+      throw new ValidationException('Your account cannot open a store right now');
     }
     const slug = String(partner.username ?? '').trim().toLowerCase();
     if (!slug) throw new ValidationException('Set a username before opening a store');
@@ -607,8 +608,22 @@ export class StoreRepository {
           $expr: {
             $and: [
               { $eq: [{ $ifNull: [{ $arrayElemAt: ['$owner.suspendedAt', 0] }, null] }, null] },
-              { $ne: [{ $ifNull: [{ $arrayElemAt: ['$owner.accountState', 0] }, 'partner'] }, 'member'] },
-              { $eq: [{ $ifNull: [{ $arrayElemAt: ['$owner.kycStatus', 0] }, 'verified'] }, 'verified'] },
+              {
+                $or: [
+                  { $eq: [{ $arrayElemAt: ['$owner.kycStatus', 0] }, 'verified'] },
+                  {
+                    $and: [
+                      { $eq: [{ $ifNull: [{ $arrayElemAt: ['$owner.kycStatus', 0] }, null] }, null] },
+                      {
+                        $ne: [
+                          { $ifNull: [{ $arrayElemAt: ['$owner.accountState', 0] }, 'partner'] },
+                          'member',
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
             ],
           },
         },

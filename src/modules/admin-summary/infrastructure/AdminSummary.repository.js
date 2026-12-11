@@ -11,6 +11,7 @@ import { TrainingCourseModel, TrainingProgressModel } from '../../training/infra
 import { EmailSubscriptionModel } from '../../../apps/email-subscription/models/email-subscription.model.js';
 import { BroadcastModel } from '../../broadcast/infrastructure/Broadcast.mongo.model.js';
 import { lenientRole } from '../../identity-access/domain/PartnerRole.js';
+import { ERASED_ACCOUNT_REASON } from '../../identity-access/domain/AccountErasure.js';
 import { open } from '../../../shared/security/fieldCrypto.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -113,7 +114,7 @@ const countBy = (rows, picker) => {
 const peopleSummary = async ({ days, from, now }) => {
   const rows = await PartnersModel.find(
     {},
-    'address.state role commissionRank accountState kycStatus createdAt lastSeenAt lastLoginAt suspendedAt',
+    'address.state role commissionRank accountState kycStatus createdAt lastSeenAt lastLoginAt suspendedAt suspendReason',
   ).lean();
 
   const activeCutoff = new Date(now.getTime() - 30 * DAY_MS).getTime();
@@ -136,6 +137,10 @@ const peopleSummary = async ({ days, from, now }) => {
   const signupDays = new Map();
 
   for (const row of rows) {
+    // Erased accounts remain as anonymized tombstones for audit/ledger
+    // integrity. They are not live people and must not inflate headcounts,
+    // activation or suspended-account alerts.
+    if (row.suspendReason === ERASED_ACCOUNT_REASON) continue;
     total += 1;
     const createdAt = row.createdAt ? new Date(row.createdAt) : null;
     const createdMs = createdAt ? createdAt.getTime() : NaN;
@@ -187,7 +192,7 @@ const peopleSummary = async ({ days, from, now }) => {
       { key: 'members', label: 'Registered members', value: members, format: 'number', tone: 'warn', detail: members ? 'Signed up, not activated yet' : 'Every account is activated', link: '/roles' },
       { key: 'activated', label: 'Activated partners', value: activated, format: 'number', tone: 'ok', detail: `${members} still members` },
       { key: 'kyc', label: 'KYC verified', value: kycVerified, format: 'number', tone: 'info', detail: kycPending ? `${kycPending} pending review` : 'No pending reviews', link: '/activation' },
-      { key: 'suspended', label: 'Suspended', value: suspended, format: 'number', tone: suspended ? 'danger' : 'neutral', detail: suspended ? 'Review restricted accounts' : 'No suspensions' },
+      { key: 'suspended', label: 'Suspended', value: suspended, format: 'number', tone: suspended ? 'danger' : 'neutral', detail: suspended ? 'Review restricted accounts' : 'No suspensions', link: suspended ? '/roles?suspended=yes' : undefined },
     ],
     trends: [{
       key: 'signups',
@@ -204,7 +209,7 @@ const peopleSummary = async ({ days, from, now }) => {
       { key: 'roles', title: 'Access roles', type: 'donut', items: roleTotals, format: 'number' },
     ],
     alerts: [
-      ...(suspended > 0 ? [{ tone: 'warn', title: `${suspended} suspended account${suspended === 1 ? '' : 's'}`, detail: 'Review the restriction reasons and reinstatement requests.', link: '/roles' }] : []),
+      ...(suspended > 0 ? [{ tone: 'warn', title: `${suspended} suspended account${suspended === 1 ? '' : 's'}`, detail: 'Review restricted accounts and decide whether to reactivate them.', link: '/roles?suspended=yes' }] : []),
       ...(kycPending > 0 ? [{ tone: 'warn', title: `${kycPending} KYC review${kycPending === 1 ? '' : 's'} pending`, detail: 'Clear the identity queue so partners can activate and withdraw.', link: '/activation' }] : []),
       ...(dormant60 > Math.max(5, total * 0.25) ? [{ tone: 'info', title: 'A large share of the base is dormant', detail: 'Consider a re-engagement campaign or a check-in from mentors.', link: '/broadcast' }] : []),
     ],

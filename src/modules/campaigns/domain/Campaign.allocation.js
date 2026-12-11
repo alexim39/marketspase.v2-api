@@ -37,19 +37,17 @@ export const campaignInFlight = (campaign, now = new Date()) => {
 
 import { partnerCapabilities } from '../../identity-access/domain/PartnerCapabilities.js';
 
-export const isActivatedPartner = (partner) => (
-  Boolean(partner) && partnerCapabilities(partner).activated
-);
-
 export const isKycVerified = (partner) => (
   Boolean(partner) && partnerCapabilities(partner).kycVerified
 );
 
-export const ownerEligibleForCampaign = (owner) => {
-  if (!isActivatedPartner(owner)) return false;
-  if (owner.suspendedAt) return false;
-  return isKycVerified(owner);
-};
+/**
+ * Campaigns are commercial activity, not a post-activation privilege. A
+ * verified, unsuspended member can own/fund one and receive an allocation.
+ */
+export const ownerEligibleForCampaign = (owner) => (
+  Boolean(owner) && partnerCapabilities(owner).canFundCampaign
+);
 
 export const partnerEligibleForAllocation = (partner) => {
   if (!partner) return false;

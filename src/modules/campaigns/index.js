@@ -11,7 +11,6 @@ export {
   MIN_PROSPECTS,
   campaignBudgetRemaining,
   campaignInFlight,
-  isActivatedPartner,
   isKycVerified,
   ownerEligibleForCampaign,
   partnerEligibleForAllocation,

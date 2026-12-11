@@ -334,6 +334,10 @@ idempotent and every execution writes an `ora.action.execute` audit event.
   idempotency key. A retry with the same key returns the original result; a
   different key creates a new attempt. Legacy lead-pool claims, page-lead
   acceptance and partner bulk outreach are retired.
+- Cash-out is activation-gated: verified members can trade, earn, receive
+  bonuses and rank up, but only an activated partner can withdraw or send
+  outgoing wallet transfers. Incoming transfers remain allowed. Enforced in
+  `Withdrawal.usecases.js` and `Transfer.usecases.js`; KYC remains required.
 - Double-spend protection is enforced inside Mongo transactions with
   conditional balance updates. If a transaction aborts, no ledger row is
   written.
@@ -488,7 +492,20 @@ npm run audit:commerce -- --apply-safe
 Safe backfill never changes prices, stock, order statuses or approvals. Inspect
 the dry-run first. For overdue or missing escrow, check the
 `product-escrow-release` and `store-escrow-release` job health and the
-`jobruns.lastSummary.failed` count. A stock-overhang alert is informational:
+`jobruns.lastSummary.failed` count.
+
+For the member-access policy (members can use and earn, but only activated
+partners can withdraw or send outgoing transfers), run:
+
+```bash
+npm run audit:members
+npm run audit:members -- --json
+```
+
+This is read-only. It reports historical member withdrawals, saved payout
+accounts, member-owned stores/listings/campaigns, allocations, commission rows
+and mentor bonuses. Investigate every historical withdrawal made by an account
+that is still a member before production rollout. A stock-overhang alert is informational:
 checkout still reserves supplier stock transactionally, but reseller listings
 should be paused or reduced so the storefront does not over-promise inventory.
 

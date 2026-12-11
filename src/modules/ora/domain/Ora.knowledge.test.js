@@ -75,6 +75,14 @@ test('platform knowledge explains store fee policy, split checkout and escrow wi
   assert.match(facts, /supplier payout is released after the buyer-protection window/i);
 });
 
+test('platform knowledge explains member earnings and the cash-out activation gate', () => {
+  const facts = formatPlatformKnowledge();
+  assert.match(facts, /Members can already use the platform, sell, resell, own a store, fund campaigns, earn commissions, receive bonuses and progress through ranks before activation/i);
+  assert.match(facts, /Activation is the cash-out gate/i);
+  assert.match(facts, /unlocks withdrawals and outgoing wallet transfers/i);
+  assert.match(facts, /return.*member status with cash-out locked again/i);
+});
+
 test('platform knowledge keeps wholesale stock non-commissionable', () => {
   const facts = formatPlatformKnowledge();
   assert.match(facts, /wholesale\/resale stock purchases are trade capital/i);

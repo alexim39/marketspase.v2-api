@@ -39,7 +39,7 @@ export const ORA_CAPABILITIES = Object.freeze([
   cap('team.activation', 'Team', 'Activation board', '/dashboard/mentorship/team/activation', OPEN, 'Track new partners waiting to activate.'),
   cap('team.partners', 'Team', 'My partners', '/dashboard/mentorship/partners/my-partners', OPEN, 'Review direct partners and follow-ups.'),
   cap('team.tree', 'Team', 'Team tree', '/dashboard/network/tree', OPEN, 'Explore the network structure.'),
-  cap('onboarding.activate', 'Activation', 'Activate your partner account', '/dashboard/activate', OPEN, 'Complete wallet activation and KYC steps.'),
+  cap('onboarding.activate', 'Activation', 'Activate cash-out access', '/dashboard/activate', OPEN, 'Complete KYC, then optionally activate to withdraw or transfer funds.'),
   cap('campaigns.fund', 'Campaigns', 'Partner acquisition campaigns', '/dashboard/campaigns', OPEN, 'Plan or review funded acquisition campaigns.'),
   cap('promote.hub', 'Promote', 'Promote hub', '/dashboard/promote', OPEN, 'Share the page, content and outreach tools.'),
   cap('promote.page', 'Promote', 'Public page', '/dashboard/settings/landing-page', OPEN, 'Review and improve the public one-pager.'),

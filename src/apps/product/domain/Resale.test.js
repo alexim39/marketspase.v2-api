@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canBuyResale, cartSaleMode, isCommissionablePurchase, resalePrices } from './Resale.js';
 
-test('canBuyResale requires an active verified partner', () => {
+test('canBuyResale requires KYC, not activation', () => {
   assert.equal(canBuyResale({ accountState: 'partner', kycStatus: 'verified' }), true);
   assert.equal(canBuyResale({ accountState: 'partner' }), true, 'legacy partners without a KYC stamp are trusted');
-  assert.equal(canBuyResale({ accountState: 'member', kycStatus: 'verified' }), false);
+  assert.equal(canBuyResale({ accountState: 'member', kycStatus: 'verified' }), true);
+  assert.equal(canBuyResale({ accountState: 'member' }), false);
   assert.equal(canBuyResale({ accountState: 'partner', kycStatus: 'pending' }), false);
+  assert.equal(canBuyResale({ accountState: 'member', kycStatus: 'pending' }), false);
   assert.equal(canBuyResale({ accountState: 'partner', kycStatus: 'verified', suspendedAt: new Date() }), false);
   assert.equal(canBuyResale(null), false);
 });
