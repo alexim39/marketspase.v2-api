@@ -146,6 +146,15 @@ describe('store public routes', () => {
     assert.equal(product.body.data.product.name, 'Liven Coffee');
   });
 
+  it('returns reseller share metadata for a public product', async () => {
+    const share = await request(`/v1/stores/ada/products/${productId}/share`);
+    assert.equal(share.status, 200);
+    assert.equal(share.body.data.productId, productId);
+    assert.equal(share.body.data.priceLabel, '\u20a618,000');
+    assert.match(share.body.data.shareUrl, /\/share\/store\/ada\/product\//);
+    assert.match(share.body.data.caption, /Ada Store/);
+  });
+
   it('creates a store order and returns the Paystack checkout', async () => {
     const created = await request('/v1/stores/ada/orders', 'POST', {
       items: [{ storeProductId: productId, quantity: 1 }],

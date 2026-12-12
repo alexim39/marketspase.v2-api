@@ -15,6 +15,7 @@ import { logger } from '../../../shared/observability/logger.js';
 import { StoreRepository } from '../infrastructure/Store.mongo.repository.js';
 import { StoreOrderRepository } from '../infrastructure/StoreOrder.mongo.repository.js';
 import { StoreCustomerLeadRepository } from '../infrastructure/StoreCustomerLead.mongo.repository.js';
+import { buildProductSharePayload } from '../domain/StoreShare.js';
 import { storeImageUpload } from './StoreImage.upload.js';
 import {
   StoreListQuerySchema,
@@ -77,6 +78,10 @@ export const buildStoreRouter = (deps = {}) => {
     windowMs: 600000,
     max: 60,
   });
+  const shareBaseUrl = (req) => (
+    String(process.env.SHARE_PUBLIC_BASE_URL ?? '').trim()
+    || `${req.protocol}://${req.get('host')}`
+  );
 
   // ── Partner-owned store management (must precede /:slug) ──────────────
   router.get('/me', auth, asyncHandler(async (req, res) => {
@@ -523,6 +528,24 @@ export const buildStoreRouter = (deps = {}) => {
       );
       res.set('Cache-Control', 'no-cache');
       return sendSuccess(res, { data });
+    }),
+  );
+
+  router.get(
+    '/:slug/products/:productId/share',
+    validate({ params: StorePublicProductParamsSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await repo.getPublicProduct(
+        req.validated.params.slug,
+        req.validated.params.productId,
+      );
+      const share = buildProductSharePayload({
+        store: data.store,
+        product: data.product,
+        shareBaseUrl: shareBaseUrl(req),
+      });
+      res.set('Cache-Control', 'public, max-age=60');
+      return sendSuccess(res, { data: share });
     }),
   );
 
