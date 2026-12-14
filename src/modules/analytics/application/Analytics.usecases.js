@@ -241,7 +241,7 @@ const ACTIVATION_WINDOW_DAYS = 7;
 const filled = (v) => String(v ?? '').trim().length > 0;
 /**
  * Onboarding activation: share of the trailing signup cohort that completed
- * profile + first prospect + IPO within 7 days. Distinct from the team-health
+ * profile + first prospect + Orientation within 7 days. Distinct from the team-health
  * `activationRate` (share of downline currently active) — this one measures
  * the signup funnel, per member, with timestamps. Profile completion is
  * current-state (we don't track when it happened) — documented, not hidden.

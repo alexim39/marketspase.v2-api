@@ -5,6 +5,11 @@ import mongoose from 'mongoose';
 import { TrainingCourseModel, TrainingLessonModel } from '../src/modules/training/infrastructure/Training.models.js';
 import { MongoAuditStore } from '../src/modules/audit/infrastructure/Audit.store.js';
 
+if (process.env.ALLOW_LEGACY_ACADEMY_SEED !== '1') {
+  console.error('This seed writes the legacy network-marketing curriculum. Use `npm run seed:academy` instead. Set ALLOW_LEGACY_ACADEMY_SEED=1 only if you intend to roll back.');
+  process.exit(1);
+}
+
 /**
  * Seed the remaining three core Academy courses: QSG, SMO and Leadership.
  * Idempotent by course milestone/title and lesson title. Videos are public

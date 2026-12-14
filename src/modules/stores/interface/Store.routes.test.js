@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { buildStoreRouter } from './Store.routes.js';
 import { errorMiddleware } from '../../../shared/http/errorMiddleware.js';
+import { createCustomerAccessToken } from '../domain/StoreCustomerAccess.js';
 
 const partnerId = '507f1f77bcf86cd799439011';
 const orderId = '507f1f77bcf86cd799439012';
@@ -53,7 +54,7 @@ app.use('/v1/stores', buildStoreRouter({
         error.statusCode = 404;
         throw error;
       }
-      return { reference, status: 'pending_payment' };
+      return { reference, status: 'delivered' };
     },
     verifyOrder: async (reference, { token } = {}) => {
       if (token !== 'test-order-token') {
@@ -66,7 +67,21 @@ app.use('/v1/stores', buildStoreRouter({
     listPartnerOrders: async () => ([
       { id: orderId, orderNumber: 'MS-TEST-1', status: 'paid', customer: { name: 'Ada' } },
     ]),
+    listCustomerOrders: async (email) => (email === 'ada@example.com' ? [{
+      id: orderId,
+      reference: 'MS-TEST-ORDER-1',
+      orderNumber: 'MS-TEST-1',
+      store: { slug: 'ada', name: 'Ada Store' },
+      status: 'delivered',
+      paymentStatus: 'paid',
+      total: 19500,
+      itemCount: 1,
+    }] : []),
     getPartnerEarnings: async () => ({ pending: 0, released: 0, currency: 'NGN' }),
+    getPartnerStatement: async () => ({
+      filename: 'marketspase-statement-2026-12-01-2026-12-31.csv',
+      csv: '"Order number","Partner earnings"\r\n"MS-1","100"',
+    }),
     updatePartnerOrder: async (_partner, id, body) => {
       orderUpdateBody = body;
       return { id, status: body.status, fulfilment: { courier: body.courier ?? '' } };
@@ -83,6 +98,12 @@ app.use('/v1/stores', buildStoreRouter({
       return { id: 'store-1', slug: 'ada', name: body.name ?? 'Ada Store', status: body.status ?? 'draft' };
     },
     listMyProducts: async () => ([{ id: productId, name: 'Liven Coffee', retailPrice: 18000, stock: 3, status: 'draft' }]),
+    exportProductsCsv: async () => 'product_id,variant_id,name,price,stock\r\n' + `${productId},,Liven Coffee,18000,3`,
+    importProductsCsv: async (_partner, text) => ({
+      updated: text.includes('Liven Coffee') ? 1 : 0,
+      total: 1,
+      errors: [],
+    }),
     updateProduct: async (_partner, id, body) => ({ id, status: body.status ?? 'draft', retailPrice: body.retailPrice ?? 18000 }),
     listReceipts: async () => ([{ id: orderId, orderNumber: 'PRD-1', items: [] }]),
     confirmReceipt: async (_partner, id) => {
@@ -146,8 +167,20 @@ describe('store public routes', () => {
     assert.equal(product.body.data.product.name, 'Liven Coffee');
   });
 
-  it('returns reseller share metadata for a public product', async () => {
-    const share = await request(`/v1/stores/ada/products/${productId}/share`);
+  it('sends a generic customer access response and lists orders with a magic link', async () => {
+    const requested = await request('/v1/stores/customer/access', 'POST', { email: 'ada@example.com' });
+    const token = createCustomerAccessToken('ada@example.com');
+    const orders = await request(`/v1/stores/customer/orders?token=${encodeURIComponent(token)}`);
+    const bad = await request('/v1/stores/customer/orders?token=not-a-valid-token');
+
+    assert.equal(requested.status, 200);
+    assert.equal(requested.body.data.requested, true);
+    assert.equal(orders.status, 200);
+    assert.equal(orders.body.data[0].orderNumber, 'MS-TEST-1');
+    assert.equal(bad.status, 400);
+  });
+
+  it('returns reseller share metadata for a public product', async () => {    const share = await request(`/v1/stores/ada/products/${productId}/share`);
     assert.equal(share.status, 200);
     assert.equal(share.body.data.productId, productId);
     assert.equal(share.body.data.priceLabel, '\u20a618,000');
@@ -155,8 +188,27 @@ describe('store public routes', () => {
     assert.match(share.body.data.caption, /Ada Store/);
   });
 
-  it('creates a store order and returns the Paystack checkout', async () => {
-    const created = await request('/v1/stores/ada/orders', 'POST', {
+  it('uploads review media with a valid order token', async () => {
+    const form = new FormData();
+    form.append('file', new Blob(['review-photo'], { type: 'image/png' }), 'review.png');
+    const response = await fetch(`${baseUrl}/v1/stores/orders/MS-TEST-ORDER-1/review-media`, {
+      method: 'POST',
+      headers: { 'x-order-token': 'test-order-token' },
+      body: form,
+    });
+    const body = await response.json();
+    const denied = await fetch(`${baseUrl}/v1/stores/orders/MS-TEST-ORDER-1/review-media`, {
+      method: 'POST',
+      body: form,
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(body.data.type, 'image');
+    assert.match(body.data.url, /cloudinary/);
+    assert.equal(denied.status, 404);
+  });
+
+  it('creates a store order and returns the Paystack checkout', async () => {    const created = await request('/v1/stores/ada/orders', 'POST', {
       items: [{ storeProductId: productId, quantity: 1 }],
       customer: {
         name: 'Ada Obi',
@@ -232,6 +284,24 @@ describe('store partner routes', () => {
     assert.match(seenImageUpload.meta.publicId, new RegExp(`store-${partnerId}-logo-`));
   });
 
+  it('uploads variant images and short videos', async () => {
+    const imageForm = new FormData();
+    imageForm.append('file', new Blob(['fake-image'], { type: 'image/png' }), 'variant.png');
+    const image = await fetch(`${baseUrl}/v1/stores/me/media`, { method: 'POST', body: imageForm });
+    const imageBody = await image.json();
+
+    const videoForm = new FormData();
+    videoForm.append('file', new Blob(['fake-video'], { type: 'video/mp4' }), 'variant.mp4');
+    const video = await fetch(`${baseUrl}/v1/stores/me/media`, { method: 'POST', body: videoForm });
+    const videoBody = await video.json();
+
+    assert.equal(image.status, 200);
+    assert.equal(imageBody.data.type, 'image');
+    assert.match(imageBody.data.url, /cloudinary/);
+    assert.equal(video.status, 200);
+    assert.equal(videoBody.data.type, 'video');
+  });
+
   it('rejects an unknown store image kind', async () => {
     const form = new FormData();
     form.append('kind', 'poster');
@@ -241,18 +311,51 @@ describe('store partner routes', () => {
     assert.equal(response.status, 400);
   });
 
-  it('updates a listing and validates the price', async () => {
-    const ok = await request(`/v1/stores/me/products/${productId}`, 'PATCH', {
+  it('exports and imports catalog CSV', async () => {
+    const exported = await fetch(`${baseUrl}/v1/stores/me/products/export`);
+    const csv = await exported.text();
+
+    const form = new FormData();
+    form.append('file', new Blob([csv], { type: 'text/csv' }), 'products.csv');
+    const imported = await fetch(`${baseUrl}/v1/stores/me/products/import`, {
+      method: 'POST',
+      body: form,
+    });
+    const body = await imported.json();
+
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get('content-type') ?? '', /text\/csv/);
+    assert.match(csv, /Liven Coffee/);
+    assert.equal(imported.status, 200);
+    assert.equal(body.data.updated, 1);
+  });
+
+  it('updates a listing and validates the price', async () => {    const ok = await request(`/v1/stores/me/products/${productId}`, 'PATCH', {
       retailPrice: 19000,
       status: 'published',
     });
     const bad = await request(`/v1/stores/me/products/${productId}`, 'PATCH', {
       retailPrice: 0,
     });
+    const variants = await request(`/v1/stores/me/products/${productId}`, 'PATCH', {
+      optionName: 'Size',
+      optionName2: 'Shade',
+      variants: [
+        {
+          value: 'Medium',
+          value2: 'Black',
+          price: 19000,
+          stock: 4,
+          media: [{ type: 'image', url: 'https://res.cloudinary.com/demo/image/upload/variant.jpg' }],
+        },
+        { value: 'Large', value2: 'Black', price: 21000, stock: 3 },
+      ],
+    });
 
     assert.equal(ok.status, 200);
     assert.equal(ok.body.data.retailPrice, 19000);
     assert.equal(bad.status, 400);
+    assert.equal(variants.status, 200);
   });
 
   it('confirms a received wholesale order', async () => {
@@ -279,5 +382,15 @@ describe('store partner routes', () => {
     assert.equal(updated.status, 200);
     assert.equal(updated.body.data.status, 'shipped');
     assert.equal(orderUpdateBody.courier, 'GIG');
+  });
+
+  it('downloads a CSV store statement', async () => {
+    const response = await fetch(`${baseUrl}/v1/stores/me/statement?from=2026-12-01&to=2026-12-31`);
+    const text = await response.text();
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /text\/csv/);
+    assert.match(response.headers.get('content-disposition') ?? '', /marketspase-statement/);
+    assert.match(text, /Partner earnings/);
   });
 });

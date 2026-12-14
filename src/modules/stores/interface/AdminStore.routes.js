@@ -7,6 +7,8 @@ import { validate } from '../../../shared/http/validate.js';
 import { recordAudit } from '../../audit/index.js';
 import { requireRole } from '../../identity-access/interface/RequireRole.js';
 import { StoreAdminRepository } from '../infrastructure/StoreAdmin.mongo.repository.js';
+import { StoreReviewRepository } from '../infrastructure/StoreReview.mongo.repository.js';
+import { StoreReviewModerateSchema } from './Store.validator.js';
 
 const objectId = z.string().trim().regex(/^[a-fA-F0-9]{24}$/, 'Invalid id');
 
@@ -60,6 +62,7 @@ const StoreSettingsBody = z.object({
 
 export const buildAdminStoreRouter = (deps = {}) => {
   const repo = deps.repo ?? new StoreAdminRepository();
+  const reviews = deps.reviews ?? new StoreReviewRepository();
   const auth = deps.auth ?? requireAuth;
   const role = deps.role ?? requireRole;
   const audit = deps.audit ?? recordAudit;
@@ -101,6 +104,38 @@ export const buildAdminStoreRouter = (deps = {}) => {
         detail: { status: req.validated.body.status, reason: req.validated.body.reason },
       });
       return sendSuccess(res, { message: 'Store status updated', data });
+    }),
+  );
+
+  router.get(
+    '/store-reviews',
+    validate({ query: z.object({
+      status: z.enum(['approved', 'hidden']).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional().default(100),
+    }) }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.listForAdmin(req.validated.query);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.patch(
+    '/store-reviews/:reviewId',
+    validate({ params: z.object({ reviewId: objectId }), body: StoreReviewModerateSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.moderate(
+        req.validated.params.reviewId,
+        req.validated.body,
+        req.auth.partnerId,
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'admin.store-review.moderate',
+        targetType: 'store-review',
+        targetId: req.validated.params.reviewId,
+        detail: req.validated.body,
+      });
+      return sendSuccess(res, { message: 'Review updated', data });
     }),
   );
 

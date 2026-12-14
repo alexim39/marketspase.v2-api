@@ -73,10 +73,10 @@ export const buildTrackComplete = ({ memberName }) => ({
   subject: `${textOr(memberName, 'Well done')}, your full training track is complete!`,
   html: `
     <p>Hi ${escapeHtml(textOr(memberName, 'there'))},</p>
-    <p>IPO, QSG and SMO — all confirmed. That puts you in rare company:</p>
+    <p>Platform Orientation, Product Selling and Sales Operating System — all confirmed. That puts you in rare company:</p>
     ${steps([
       'Open My Journey to see what your training unlocked.',
-      'Offer to walk a newer member through IPO — teaching locks in learning.',
+      'Offer to walk a newer member through Platform Orientation — teaching locks in learning.',
     ])}
     <p><a href="${appLink('/dashboard/progress')}">View your journey</a></p>
     ${footer('You get this because you completed the full training track.')}
@@ -87,7 +87,7 @@ export const buildTrackCompleteUpline = ({ memberName, uplineName }) => ({
   subject: `${textOr(memberName, 'A team member')} finished the full training track — recognise them`,
   html: `
     <p>Hi ${escapeHtml(textOr(uplineName, 'Leader'))},</p>
-    <p><strong>${escapeHtml(textOr(memberName, 'A team member'))}</strong> just completed IPO, QSG and SMO — all confirmed. Fully-trained members recruit and retain better:</p>
+    <p><strong>${escapeHtml(textOr(memberName, 'A team member'))}</strong> just completed Platform Orientation, Product Selling and Sales Operating System — all confirmed. Fully-trained members sell and retain better:</p>
     ${steps([
       `Recognise ${textOr(memberName, 'this member')} publicly — Community shout-outs duplicate effort.`,
       'Point them at their next gate in your next 15-minute review.',
@@ -103,7 +103,7 @@ export const buildWelcome = ({ memberName }) => ({
     <p>Welcome aboard! Your MarketSpase journey has begun. Here is exactly what to do first:</p>
     ${steps([
       'Complete your profile — phone number and address, plus a photo so prospects recognise you.',
-      'Take the IPO course in the Training Center — it unlocks your first promotion.',
+      'Take the Platform Orientation course in the Training Center — it unlocks your first promotion.',
       'Activate your online business, then create your first partner acquisition campaign.',
       'Set your first goal so your pace is tracked from day one.',
     ])}
@@ -128,7 +128,7 @@ export const buildRecruitAlert = ({ memberName, uplineName, source = 'referral',
     ${steps([
       `Call ${member} today — welcome them personally and answer first questions.`,
       'Schedule their onboarding session this week.',
-      'Walk them through the IPO course and their first prospect list.',
+      'Walk them through the Platform Orientation course and their first prospect list.',
       'Check their profile is complete so they are reachable.',
     ])}
     <p><a href="${appLink('/dashboard/team/handoffs')}">Open the new-member task</a></p>

@@ -13,7 +13,7 @@ export const PROGRESSION_EVENTS = {
   TRAINING_CONFIRM_REQUESTED: 'progression.training.requested',
   /** An upline decided a training confirmation (approved or declined). */
   TRAINING_CONFIRM_DECIDED: 'progression.training.decided',
-  /** All of IPO/QSG/SMO now confirmed — full training track complete. */
+  /** All of Orientation/Selling/Sales OS now confirmed — full training track complete. */
   TRAINING_TRACK_COMPLETED: 'progression.training.trackCompleted',
 };
 

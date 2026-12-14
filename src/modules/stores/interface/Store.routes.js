@@ -7,7 +7,7 @@ import { mongoRateLimit } from '../../../shared/http/mongoRateLimit.js';
 import { idempotency } from '../../../shared/http/idempotency.js';
 import { asyncHandler } from '../../../shared/http/asyncHandler.js';
 import { sendSuccess } from '../../../shared/http/sendSuccess.js';
-import { ValidationException } from '../../../shared/domain/AppError.js';
+import { ConflictException, ValidationException } from '../../../shared/domain/AppError.js';
 import { env } from '../../../shared/config/env.js';
 import { recordAudit } from '../../audit/index.js';
 import { buildImageStore, publicIdFromUrl } from '../../settings/infrastructure/CloudinaryClient.js';
@@ -15,8 +15,20 @@ import { logger } from '../../../shared/observability/logger.js';
 import { StoreRepository } from '../infrastructure/Store.mongo.repository.js';
 import { StoreOrderRepository } from '../infrastructure/StoreOrder.mongo.repository.js';
 import { StoreCustomerLeadRepository } from '../infrastructure/StoreCustomerLead.mongo.repository.js';
+import { StoreAnalyticsRepository } from '../infrastructure/StoreAnalytics.mongo.repository.js';
+import { StoreReviewRepository } from '../infrastructure/StoreReview.mongo.repository.js';
+import { StoreQuestionRepository } from '../infrastructure/StoreQuestion.mongo.repository.js';
 import { buildProductSharePayload } from '../domain/StoreShare.js';
+import {
+  createCustomerAccessToken,
+  customerOrdersUrl,
+  normaliseCustomerEmail,
+  verifyCustomerAccessToken,
+} from '../domain/StoreCustomerAccess.js';
+import { sendEmail } from '../../../services/emailService.js';
 import { storeImageUpload } from './StoreImage.upload.js';
+import { storeMediaUpload } from './StoreMedia.upload.js';
+import { storeCsvUpload } from './StoreCsv.upload.js';
 import {
   StoreListQuerySchema,
   StoreOrderCreateSchema,
@@ -28,6 +40,17 @@ import {
   StoreCustomerLeadParamsSchema,
   StoreCustomerLeadUpdateSchema,
   StoreCustomerLeadOutreachSchema,
+  StoreCustomerLeadCommunicationSchema,
+  StoreQuestionCreateSchema,
+  StoreQuestionParamsSchema,
+  StoreQuestionQuerySchema,
+  StoreQuestionUpdateSchema,
+  StoreProductSearchQuerySchema,
+  StoreAnalyticsEventSchema,
+  StoreReviewCreateSchema,
+  StoreReviewParamsSchema,
+  StoreReviewReplySchema,
+  StoreStatementQuerySchema,
   StoreProductParamsSchema,
   StoreProductUpdateSchema,
   StorePartnerListingSchema,
@@ -44,6 +67,9 @@ export const buildStoreRouter = (deps = {}) => {
   const repo = deps.repo ?? new StoreRepository();
   const orderRepo = deps.orderRepo ?? new StoreOrderRepository();
   const customerLeads = deps.customerLeads ?? new StoreCustomerLeadRepository();
+  const analytics = deps.analytics ?? new StoreAnalyticsRepository();
+  const reviews = deps.reviews ?? new StoreReviewRepository();
+  const questions = deps.questions ?? new StoreQuestionRepository();
   const images = deps.images ?? buildImageStore({
     ...(env.cloudinary ?? {}),
     folder: 'marketspase-stores',
@@ -77,6 +103,18 @@ export const buildStoreRouter = (deps = {}) => {
     name: 'store-order-lookup',
     windowMs: 600000,
     max: 60,
+  });
+  const customerAccessLimit = rateLimit({
+    name: 'store-customer-access',
+    windowMs: 3600000,
+    max: 5,
+    key: (req) => String(req.ip ?? 'unknown'),
+  });
+  const questionLimit = rateLimit({
+    name: 'store-question',
+    windowMs: 3600000,
+    max: 5,
+    key: (req) => `${req.ip}:${String(req.params?.slug ?? '')}`,
   });
   const shareBaseUrl = (req) => (
     String(process.env.SHARE_PUBLIC_BASE_URL ?? '').trim()
@@ -135,6 +173,34 @@ export const buildStoreRouter = (deps = {}) => {
     }),
   );
 
+  router.post(
+    '/me/media',
+    auth,
+    storeMediaUpload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file?.buffer) throw new ValidationException('Choose an image or video to upload');
+      const type = String(req.file.mimetype ?? '').startsWith('video/') ? 'video' : 'image';
+      if (type === 'image' && req.file.size > 8 * 1024 * 1024) {
+        throw new ValidationException('Images must be 8 MB or smaller');
+      }
+      const stored = await images.upload(req.file.buffer, {
+        resourceType: type,
+        publicId: `store-${req.auth.partnerId}-media-${Date.now()}`,
+      });
+      return sendSuccess(res, {
+        message: `${type === 'video' ? 'Video' : 'Image'} uploaded`,
+        data: {
+          type,
+          url: stored.url,
+          thumbnailUrl: stored.thumbnailUrl || (type === 'image' ? stored.url : ''),
+          width: stored.width ?? null,
+          height: stored.height ?? null,
+          duration: stored.duration ?? null,
+        },
+      });
+    }),
+  );
+
   router.get(
     '/me/orders',
     auth,
@@ -149,6 +215,99 @@ export const buildStoreRouter = (deps = {}) => {
     const data = await orderRepo.getPartnerEarnings(req.auth.partnerId);
     return sendSuccess(res, { data });
   }));
+
+  router.get(
+    '/me/statement',
+    auth,
+    validate({ query: StoreStatementQuerySchema }),
+    asyncHandler(async (req, res) => {
+      const statement = await orderRepo.getPartnerStatement(
+        req.auth.partnerId,
+        req.validated.query,
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${statement.filename}"`,
+      );
+      return res.send(statement.csv);
+    }),
+  );
+
+  router.get(
+    '/me/analytics',
+    auth,
+    validate({ query: z.object({ days: z.coerce.number().int().min(7).max(180).optional().default(30) }) }),
+    asyncHandler(async (req, res) => {
+      const data = await analytics.getPartnerAnalytics(req.auth.partnerId, req.validated.query);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.get(
+    '/me/reviews',
+    auth,
+    validate({ query: z.object({ limit: z.coerce.number().int().min(1).max(100).optional().default(50) }) }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.listForPartner(req.auth.partnerId, req.validated.query);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.patch(
+    '/me/reviews/:reviewId/reply',
+    auth,
+    validate({ params: StoreReviewParamsSchema, body: StoreReviewReplySchema }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.replyForPartner(
+        req.auth.partnerId,
+        req.validated.params.reviewId,
+        req.validated.body,
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.review.reply',
+        targetType: 'store-review',
+        targetId: req.validated.params.reviewId,
+        detail: { replied: Boolean(req.validated.body.body) },
+      });
+      return sendSuccess(res, {
+        message: req.validated.body.body ? 'Reply published' : 'Reply removed',
+        data,
+      });
+    }),
+  );
+
+  router.get(
+    '/me/questions',
+    auth,
+    validate({ query: StoreQuestionQuerySchema }),
+    asyncHandler(async (req, res) => {
+      const data = await questions.listForPartner(req.auth.partnerId, req.validated.query);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.patch(
+    '/me/questions/:questionId',
+    auth,
+    validate({ params: StoreQuestionParamsSchema, body: StoreQuestionUpdateSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await questions.updateForPartner(
+        req.auth.partnerId,
+        req.validated.params.questionId,
+        req.validated.body,
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.question.update',
+        targetType: 'store-question',
+        targetId: req.validated.params.questionId,
+        detail: { status: data.status },
+      });
+      return sendSuccess(res, { message: 'Question updated', data });
+    }),
+  );
 
   router.get(
     '/me/returns',
@@ -243,6 +402,30 @@ export const buildStoreRouter = (deps = {}) => {
     }),
   );
 
+  router.post(
+    '/me/customer-leads/:leadId/communications',
+    auth,
+    validate({ params: StoreCustomerLeadParamsSchema, body: StoreCustomerLeadCommunicationSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await customerLeads.recordCommunication(
+        req.auth.partnerId,
+        req.validated.params.leadId,
+        req.validated.body,
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.customer-lead.communication',
+        targetType: 'store-customer-lead',
+        targetId: req.validated.params.leadId,
+        detail: {
+          channel: req.validated.body.channel,
+          outcome: req.validated.body.outcome,
+        },
+      });
+      return sendSuccess(res, { message: 'Conversation logged', data });
+    }),
+  );
+
   router.patch(
     '/me/orders/:orderId',
     auth,
@@ -268,6 +451,41 @@ export const buildStoreRouter = (deps = {}) => {
     const data = await repo.listMyProducts(req.auth.partnerId);
     return sendSuccess(res, { data });
   }));
+
+  router.get('/me/products/export', auth, asyncHandler(async (req, res) => {
+    const csv = await repo.exportProductsCsv(req.auth.partnerId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="marketspase-products-${new Date().toISOString().slice(0, 10)}.csv"`,
+    );
+    return res.send(csv);
+  }));
+
+  router.post(
+    '/me/products/import',
+    auth,
+    listingLimit,
+    storeCsvUpload.single('file'),
+    asyncHandler(async (req, res) => {
+      if (!req.file?.buffer) throw new ValidationException('Choose a CSV file to import');
+      const data = await repo.importProductsCsv(
+        req.auth.partnerId,
+        req.file.buffer.toString('utf8'),
+      );
+      void audit({
+        actorId: req.auth.partnerId,
+        action: 'store.products.import',
+        targetType: 'store-product',
+        targetId: req.auth.partnerId,
+        detail: { updated: data.updated, errors: data.errors.length },
+      });
+      return sendSuccess(res, {
+        message: `${data.updated} listing${data.updated === 1 ? '' : 's'} updated`,
+        data,
+      });
+    }),
+  );
 
   router.patch(
     '/me/products/:id',
@@ -414,6 +632,50 @@ export const buildStoreRouter = (deps = {}) => {
   );
 
   router.post(
+    '/customer/access',
+    customerAccessLimit,
+    validate({ body: z.object({ email: z.string().trim().email().max(254) }) }),
+    asyncHandler(async (req, res) => {
+      const email = normaliseCustomerEmail(req.validated.body.email);
+      const orders = await orderRepo.listCustomerOrders(email);
+      if (orders.length > 0) {
+        const token = createCustomerAccessToken(email);
+        const url = customerOrdersUrl(token);
+        const escape = (value) => String(value ?? '')
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;');
+        await sendEmail(
+          email,
+          'Your MarketSpase Store orders',
+          `<p>Use the secure link below to see your recent MarketSpase Store orders and track delivery.</p>
+           <p><a href="${escape(url)}">View my orders</a></p>
+           <p style="color:#667085;font-size:12px">This link expires in 30 minutes. If you did not request it, you can ignore this email.</p>`,
+          { title: 'Your orders', actionUrl: url, actionLabel: 'View my orders' },
+        ).catch(() => null);
+      }
+      return sendSuccess(res, {
+        message: 'If that email has orders, a secure link is on its way.',
+        data: { requested: true },
+      });
+    }),
+  );
+
+  router.get(
+    '/customer/orders',
+    validate({ query: z.object({ token: z.string().trim().min(10).max(500) }) }),
+    asyncHandler(async (req, res) => {
+      const payload = verifyCustomerAccessToken(req.validated.query.token);
+      if (!payload) {
+        throw new ValidationException('This order link is invalid or has expired');
+      }
+      const data = await orderRepo.listCustomerOrders(payload.email);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.post(
     '/:slug/orders',
     checkoutLimit,
     validate({ params: StoreSlugParamsSchema, body: StoreOrderCreateSchema }),
@@ -469,6 +731,89 @@ export const buildStoreRouter = (deps = {}) => {
     }),
   );
 
+  router.get(
+    '/products/categories',
+    asyncHandler(async (_req, res) => {
+      const data = await analytics.productCategories();
+      res.set('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.get(
+    '/products/search',
+    validate({ query: StoreProductSearchQuerySchema }),
+    asyncHandler(async (req, res) => {
+      const data = await analytics.searchProducts(req.validated.query);
+      res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+      return sendSuccess(res, { data: data.data, meta: data.meta });
+    }),
+  );
+
+  router.post(
+    '/analytics/events',
+    rateLimit({
+      name: 'store-analytics',
+      windowMs: 60000,
+      max: 120,
+      key: (req) => `${req.ip}:${String(req.body?.slug ?? '')}`,
+    }),
+    validate({ body: StoreAnalyticsEventSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await analytics.recordEvent(req.validated.body);
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.post(
+    '/orders/:reference/reviews',
+    orderLookupLimit,
+    validate({ params: StoreOrderReferenceSchema, body: StoreReviewCreateSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.createForOrder(
+        req.validated.params.reference,
+        orderToken(req),
+        req.validated.body,
+      );
+      return sendSuccess(res, { message: 'Review published — thank you', data });
+    }),
+  );
+
+  router.post(
+    '/orders/:reference/review-media',
+    orderLookupLimit,
+    storeMediaUpload.single('file'),
+    validate({ params: StoreOrderReferenceSchema }),
+    asyncHandler(async (req, res) => {
+      const order = await orderRepo.getOrder(req.validated.params.reference, {
+        token: orderToken(req),
+      });
+      if (order.status !== 'delivered') {
+        throw new ConflictException('Review media opens after the order is delivered');
+      }
+      if (!req.file?.buffer) throw new ValidationException('Choose an image or video to upload');
+      const type = String(req.file.mimetype ?? '').startsWith('video/') ? 'video' : 'image';
+      if (type === 'image' && req.file.size > 8 * 1024 * 1024) {
+        throw new ValidationException('Images must be 8 MB or smaller');
+      }
+      const stored = await images.upload(req.file.buffer, {
+        resourceType: type,
+        publicId: `store-review-${req.validated.params.reference}-${Date.now()}`,
+      });
+      return sendSuccess(res, {
+        message: `${type === 'video' ? 'Video' : 'Image'} uploaded`,
+        data: {
+          type,
+          url: stored.url,
+          thumbnailUrl: stored.thumbnailUrl || (type === 'image' ? stored.url : ''),
+          width: stored.width ?? null,
+          height: stored.height ?? null,
+          duration: stored.duration ?? null,
+        },
+      });
+    }),
+  );
+
   router.post(
     '/orders/:reference/received',
     orderLookupLimit,
@@ -515,6 +860,46 @@ export const buildStoreRouter = (deps = {}) => {
       const data = await repo.resolvePublicSlug(req.validated.params.handle);
       res.set('Cache-Control', 'public, max-age=60');
       return sendSuccess(res, { data });
+    }),
+  );
+
+  router.get(
+    '/:slug/products/:productId/reviews',
+    validate({ params: StorePublicProductParamsSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await reviews.listForProduct(
+        req.validated.params.slug,
+        req.validated.params.productId,
+      );
+      res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.get(
+    '/:slug/products/:productId/questions',
+    validate({ params: StorePublicProductParamsSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await questions.listForProduct(
+        req.validated.params.slug,
+        req.validated.params.productId,
+      );
+      res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+      return sendSuccess(res, { data });
+    }),
+  );
+
+  router.post(
+    '/:slug/products/:productId/questions',
+    questionLimit,
+    validate({ params: StorePublicProductParamsSchema, body: StoreQuestionCreateSchema }),
+    asyncHandler(async (req, res) => {
+      const data = await questions.ask(
+        req.validated.params.slug,
+        req.validated.params.productId,
+        req.validated.body,
+      );
+      return sendSuccess(res, { message: 'Question sent to the store', data });
     }),
   );
 

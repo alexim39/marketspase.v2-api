@@ -39,6 +39,24 @@ const order = {
 let released = false;
 let statusBody = null;
 let settingsBody = null;
+let moderated = null;
+
+const review = {
+  id: '507f1f77bcf86cd799439014',
+  productId: '507f1f77bcf86cd799439015',
+  productName: 'Liven Coffee',
+  customerName: 'Ada O.',
+  rating: 5,
+  title: 'Great',
+  body: 'Exactly as described',
+  status: 'approved',
+  createdAt: '2026-11-01T10:00:00.000Z',
+  storeId,
+  partnerId,
+  orderId,
+  hiddenReason: '',
+  moderatedAt: null,
+};
 
 const app = express();
 app.use(express.json());
@@ -74,6 +92,13 @@ app.use('/v1/admin', buildAdminStoreRouter({
     updateSettings: async (body) => {
       settingsBody = body;
       return { ...body, currency: 'NGN' };
+    },
+  },
+  reviews: {
+    listForAdmin: async () => [review],
+    moderate: async (_id, body) => {
+      moderated = body;
+      return { ...review, status: body.status, hiddenReason: body.reason ?? '' };
     },
   },
 }));
@@ -152,5 +177,23 @@ describe('admin store routes', () => {
     assert.equal(updated.status, 200);
     assert.equal(settingsBody.serviceFeePercent, 2.5);
     assert.equal(updated.body.data.escrowHoldDays, 7);
+  });
+
+  it('lists store reviews and hides one with a reason', async () => {
+    const list = await request('/v1/admin/store-reviews');
+    const hidden = await request(`/v1/admin/store-reviews/${review.id}`, 'PATCH', {
+      status: 'hidden',
+      reason: 'Abusive language',
+    });
+    const bad = await request(`/v1/admin/store-reviews/${review.id}`, 'PATCH', {
+      status: 'nonsense',
+    });
+
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data[0].productName, 'Liven Coffee');
+    assert.equal(hidden.status, 200);
+    assert.equal(hidden.body.data.status, 'hidden');
+    assert.equal(moderated.reason, 'Abusive language');
+    assert.equal(bad.status, 400);
   });
 });

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import crypto from 'node:crypto';
 import {
   ConflictException,
   NotFoundException,
@@ -14,7 +15,9 @@ import {
   StoreProductModel,
   StoreStockLedgerModel,
 } from './Store.models.js';
+import { StoreAnalyticsRepository } from './StoreAnalytics.mongo.repository.js';
 import { refreshStoreInStock } from './StoreInventoryFlags.js';
+import { toCsv, parseCsv } from '../domain/StoreProductCsv.js';
 
 const hasId = (value) => /^[a-fA-F0-9]{24}$/.test(String(value ?? ''));
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
@@ -111,8 +114,32 @@ const publicProduct = (product) => {
     shortDesc: product.shortDesc ?? '',
     description: product.description ?? '',
     retailPrice: Number(product.retailPrice) || 0,
+    compareAtPrice: Number(product.compareAtPrice) || 0,
+    optionName: product.optionName ?? '',
+    optionName2: product.optionName2 ?? '',
+    variants: (product.variants ?? []).map((variant) => ({
+      id: String(variant.id),
+      value: variant.value ?? '',
+      value2: variant.value2 ?? '',
+      price: Number(variant.price) || 0,
+      compareAtPrice: Number(variant.compareAtPrice) || 0,
+      stock: Number(variant.stock) || 0,
+      soldCount: Number(variant.soldCount) || 0,
+      media: (variant.media ?? []).map((item) => ({
+        type: item.type === 'video' ? 'video' : 'image',
+        url: item.url ?? '',
+        thumbnailUrl: item.thumbnailUrl ?? '',
+        width: item.width ?? null,
+        height: item.height ?? null,
+        duration: item.duration ?? null,
+        order: Number(item.order) || 0,
+      })),
+    })),
     stock: Number(product.stock) || 0,
+    lowStockThreshold: Number(product.lowStockThreshold ?? 5),
     soldCount: Number(product.soldCount) || 0,
+    ratingAvg: Number(product.ratingAvg) || 0,
+    ratingCount: Number(product.ratingCount) || 0,
     status: product.status,
     supplier: product.supplierType === 'partner'
       ? {
@@ -143,7 +170,22 @@ const publicStore = (store, productCount = 0, categories = []) => ({
   youtube: store.youtube ?? '',
   deliveryNote: store.deliveryNote ?? '',
   deliveryFee: Number(store.deliveryFee) || 0,
+  freeDeliveryThreshold: Number(store.freeDeliveryThreshold) || 0,
+  pickupEnabled: store.pickupEnabled === true,
+  pickupAddress: store.pickupAddress ?? '',
+  deliveryEstimate: store.deliveryEstimate ?? '',
+  deliveryZones: (store.deliveryZones ?? []).map((zone) => ({
+    states: (zone.states ?? []).map((state) => String(state ?? '').trim()).filter(Boolean),
+    fee: Number(zone.fee) || 0,
+  })),
   returnPolicy: store.returnPolicy ?? '',
+  paused: store.paused === true,
+  pauseNote: store.pauseNote ?? '',
+  recoveryEnabled: store.recoveryEnabled !== false,
+  recoveryDelayHours: Number(store.recoveryDelayHours) || 2,
+  reviewRequestEnabled: store.reviewRequestEnabled !== false,
+  reviewRequestDelayDays: Number(store.reviewRequestDelayDays) || 3,
+  lowStockAlertsEnabled: store.lowStockAlertsEnabled !== false,
   location: store.location ?? null,
   status: store.status,
   productCount,
@@ -246,7 +288,10 @@ export class StoreRepository {
       ['x', 500],
       ['youtube', 500],
       ['deliveryNote', 2000],
+      ['pickupAddress', 500],
+      ['deliveryEstimate', 120],
       ['returnPolicy', 2000],
+      ['pauseNote', 300],
     ]) {
       if (body[key] !== undefined) fields[key] = text(body[key], max);
     }
@@ -256,6 +301,41 @@ export class StoreRepository {
         throw new ValidationException('Delivery fee must be zero or more');
       }
       fields.deliveryFee = money(fee);
+    }
+    if (body.freeDeliveryThreshold !== undefined) {
+      const threshold = Number(body.freeDeliveryThreshold);
+      if (!Number.isFinite(threshold) || threshold < 0) {
+        throw new ValidationException('Free delivery threshold must be zero or more');
+      }
+      fields.freeDeliveryThreshold = money(threshold);
+    }
+    if (body.pickupEnabled !== undefined) fields.pickupEnabled = body.pickupEnabled === true;
+    if (body.deliveryZones !== undefined) {
+      const zones = Array.isArray(body.deliveryZones) ? body.deliveryZones : [];
+      if (zones.length > 20) throw new ValidationException('A store can have at most 20 delivery zones');
+      fields.deliveryZones = zones.map((zone) => {
+        const states = [...new Set((Array.isArray(zone?.states) ? zone.states : [])
+          .map((state) => text(state, 80))
+          .filter(Boolean))];
+        if (states.length === 0) throw new ValidationException('Each delivery zone needs at least one state');
+        const fee = Number(zone?.fee);
+        if (!Number.isFinite(fee) || fee < 0) throw new ValidationException('Zone delivery fee must be zero or more');
+        return { states, fee: money(fee) };
+      });
+    }
+    if (body.paused !== undefined) fields.paused = body.paused === true;
+    if (body.recoveryEnabled !== undefined) fields.recoveryEnabled = body.recoveryEnabled === true;
+    if (body.recoveryDelayHours !== undefined) {
+      fields.recoveryDelayHours = Math.min(Math.max(Math.round(Number(body.recoveryDelayHours) || 2), 1), 168);
+    }
+    if (body.reviewRequestEnabled !== undefined) {
+      fields.reviewRequestEnabled = body.reviewRequestEnabled === true;
+    }
+    if (body.reviewRequestDelayDays !== undefined) {
+      fields.reviewRequestDelayDays = Math.min(Math.max(Math.round(Number(body.reviewRequestDelayDays) || 3), 1), 30);
+    }
+    if (body.lowStockAlertsEnabled !== undefined) {
+      fields.lowStockAlertsEnabled = body.lowStockAlertsEnabled === true;
     }
     if (body.autoPublish !== undefined) fields.autoPublish = body.autoPublish === true;
     if (body.status !== undefined) {
@@ -273,12 +353,182 @@ export class StoreRepository {
     return privateStore(updated);
   }
 
-  async listMyProducts(partnerId) {
+  async exportProductsCsv(partnerId) {
     const products = await StoreProductModel.find({ partnerId })
-      .sort({ status: 1, createdAt: -1 })
+      .sort({ name: 1, createdAt: 1 })
       .lean();
+    const header = [
+      'product_id', 'variant_id', 'name', 'option_name', 'option_value',
+      'option_name_2', 'option_value_2', 'price', 'compare_at_price',
+      'stock', 'low_stock_threshold', 'status',
+    ];
+    const rows = [header];
+    for (const product of products) {
+      const variants = product.variants ?? [];
+      if (variants.length === 0) {
+        rows.push([
+          String(product._id), '', product.name, '', '', '', '',
+          product.retailPrice ?? 0, product.compareAtPrice ?? 0,
+          product.stock ?? 0, product.lowStockThreshold ?? 5, product.status,
+        ]);
+        continue;
+      }
+      for (const variant of variants) {
+        rows.push([
+          String(product._id), variant.id, product.name,
+          product.optionName ?? '', variant.value ?? '',
+          product.optionName2 ?? '', variant.value2 ?? '',
+          variant.price ?? 0, variant.compareAtPrice ?? 0,
+          variant.stock ?? 0, product.lowStockThreshold ?? 5, product.status,
+        ]);
+      }
+    }
+    return toCsv(rows);
+  }
+
+  /**
+   * Update prices, stock and thresholds from a CSV export. Product identity
+   * cannot be changed here; unknown rows are reported and skipped.
+   */
+  async importProductsCsv(partnerId, text) {
+    const rows = parseCsv(text);
+    if (rows.length < 2) throw new ValidationException('CSV must include a header and at least one row');
+    const headers = rows[0].map((value) => String(value ?? '').trim().toLowerCase());
+    const index = (name) => headers.indexOf(name);
+    const required = ['product_id', 'price', 'stock'];
+    for (const name of required) {
+      if (index(name) < 0) throw new ValidationException(`CSV is missing the ${name} column`);
+    }
+    const cell = (row, name) => {
+      const at = index(name);
+      return at >= 0 ? String(row[at] ?? '').trim() : '';
+    };
+    const groups = new Map();
+    const errors = [];
+    for (let i = 1; i < rows.length; i += 1) {
+      const row = rows[i];
+      const line = i + 1;
+      const productId = cell(row, 'product_id');
+      if (!hasId(productId)) {
+        errors.push({ row: line, message: 'Invalid product_id' });
+        continue;
+      }
+      const list = groups.get(productId) ?? [];
+      list.push({ row, line });
+      groups.set(productId, list);
+    }
+
+    let updated = 0;
+    for (const [productId, entries] of groups) {
+      const product = await StoreProductModel.findOne({ _id: productId, partnerId }).lean();
+      if (!product) {
+        for (const entry of entries) errors.push({ row: entry.line, message: 'Listing not found' });
+        continue;
+      }
+      const fields = {};
+      const variants = (product.variants ?? []).map((variant) => ({
+        ...variant,
+        price: Number(variant.price) || 0,
+        compareAtPrice: Number(variant.compareAtPrice) || 0,
+        stock: Number(variant.stock) || 0,
+      }));
+      let changed = false;
+      for (const entry of entries) {
+        const { row, line } = entry;
+        const variantId = cell(row, 'variant_id');
+        const price = Number(cell(row, 'price'));
+        const compareAt = Number(cell(row, 'compare_at_price')) || 0;
+        const stock = Number(cell(row, 'stock'));
+        const thresholdRaw = cell(row, 'low_stock_threshold');
+        const status = cell(row, 'status');
+        if (!Number.isFinite(price) || price <= 0) {
+          errors.push({ row: line, message: 'Price must be above zero' });
+          continue;
+        }
+        if (!Number.isFinite(compareAt) || compareAt < 0 || (compareAt > 0 && compareAt <= price)) {
+          errors.push({ row: line, message: 'Compare-at price must be zero or above the selling price' });
+          continue;
+        }
+        if (!Number.isFinite(stock) || stock < 0) {
+          errors.push({ row: line, message: 'Stock must be zero or more' });
+          continue;
+        }
+        if (status && !['draft', 'published', 'paused'].includes(status)) {
+          errors.push({ row: line, message: 'Status must be draft, published or paused' });
+          continue;
+        }
+        let thresholdValue = null;
+        if (thresholdRaw !== '') {
+          const threshold = Math.floor(Number(thresholdRaw));
+          if (!Number.isFinite(threshold) || threshold < 0) {
+            errors.push({ row: line, message: 'low_stock_threshold must be zero or more' });
+            continue;
+          }
+          thresholdValue = threshold;
+        }
+        if (variants.length > 0) {
+          if (!variantId) {
+            errors.push({ row: line, message: 'variant_id is required for this listing' });
+            continue;
+          }
+          const variant = variants.find((entryVariant) => String(entryVariant.id) === variantId);
+          if (!variant) {
+            errors.push({ row: line, message: `Unknown variant_id ${variantId}` });
+            continue;
+          }
+          variant.price = money(price);
+          variant.compareAtPrice = money(compareAt);
+          variant.stock = Math.floor(stock);
+        } else {
+          if (variantId) {
+            errors.push({ row: line, message: 'This listing has no variants' });
+            continue;
+          }
+          fields.retailPrice = money(price);
+          fields.compareAtPrice = money(compareAt);
+          fields.stock = Math.floor(stock);
+        }
+        if (thresholdValue !== null) fields.lowStockThreshold = thresholdValue;
+        if (status) fields.status = status;
+        changed = true;
+        updated += 1;
+      }
+      if (!changed) continue;
+      if (variants.length > 0) {
+        fields.variants = variants;
+        fields.retailPrice = Math.min(...variants.map((variant) => variant.price));
+        fields.compareAtPrice = Math.max(...variants.map((variant) => variant.compareAtPrice));
+        fields.stock = variants.reduce((sum, variant) => sum + variant.stock, 0);
+      }
+      const nextStock = Number(fields.stock ?? product.stock) || 0;
+      const nextThreshold = Number(fields.lowStockThreshold ?? product.lowStockThreshold) || 0;
+      if (fields.status === 'published' && nextStock <= 0) {
+        errors.push({ row: 0, message: `${product.name} cannot be published with zero stock` });
+        delete fields.status;
+      }
+      if (nextThreshold > 0 && nextStock > nextThreshold) fields.lowStockNotifiedAt = null;
+      await StoreProductModel.updateOne({ _id: productId, partnerId }, { $set: fields });
+      await refreshStoreInStock(product.storeId).catch(() => null);
+    }
+    return {
+      updated,
+      total: Math.max(rows.length - 1, 0),
+      errors: errors.slice(0, 100),
+    };
+  }
+
+  async listMyProducts(partnerId) {
+    const [products, metrics] = await Promise.all([
+      StoreProductModel.find({ partnerId })
+        .sort({ status: 1, createdAt: -1 })
+        .lean(),
+      new StoreAnalyticsRepository().productMetrics(partnerId).catch(() => new Map()),
+    ]);
     return products.map((product) => ({
       ...publicProduct(product),
+      views: metrics.get(String(product._id))?.views ?? 0,
+      revenue: metrics.get(String(product._id))?.revenue ?? 0,
+      paidUnits: metrics.get(String(product._id))?.paidUnits ?? 0,
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
     }));
@@ -297,11 +547,114 @@ export class StoreRepository {
       }
       fields.retailPrice = money(price);
     }
+    if (body.compareAtPrice !== undefined) {
+      const compareAt = Number(body.compareAtPrice);
+      if (!Number.isFinite(compareAt) || compareAt < 0) {
+        throw new ValidationException('Compare-at price must be zero or more');
+      }
+      fields.compareAtPrice = money(compareAt);
+    }
+    if (body.optionName !== undefined) {
+      fields.optionName = text(body.optionName, 40);
+    }
+    if (body.optionName2 !== undefined) {
+      fields.optionName2 = text(body.optionName2, 40);
+    }
+    if (body.variants !== undefined) {
+      const rows = Array.isArray(body.variants) ? body.variants : [];
+      if (rows.length === 0) {
+        fields.variants = [];
+        fields.optionName = '';
+        fields.optionName2 = '';
+      } else {
+        if (rows.length > 50) throw new ValidationException('Too many option values');
+        if (body.stock !== undefined || body.retailPrice !== undefined) {
+          throw new ValidationException('Price and stock are managed by the option values');
+        }
+        const optionName = text(body.optionName ?? product.optionName, 40);
+        const optionName2 = text(body.optionName2 ?? product.optionName2, 40);
+        if (!optionName) throw new ValidationException('Name the option (for example Size or Shade)');
+        if (optionName2 && optionName2.toLowerCase() === optionName.toLowerCase()) {
+          throw new ValidationException('Give the second option a different name');
+        }
+        const combinations = new Set();
+        const variants = rows.map((row) => {
+          const value = text(row?.value, 60);
+          const value2 = text(row?.value2, 60);
+          if (!value) throw new ValidationException('Every option value needs a name');
+          if (optionName2 && !value2) {
+            throw new ValidationException(`Choose a ${optionName2} for ${value}`);
+          }
+          if (!optionName2 && value2) {
+            throw new ValidationException('Add a second option name before using two values');
+          }
+          const key = `${value.toLowerCase()}::${value2.toLowerCase()}`;
+          if (combinations.has(key)) {
+            throw new ValidationException(`Duplicate option combination: ${[value, value2].filter(Boolean).join(' / ')}`);
+          }
+          combinations.add(key);
+          const price = Number(row?.price);
+          if (!Number.isFinite(price) || price <= 0) {
+            throw new ValidationException(`Set a price for ${[value, value2].filter(Boolean).join(' / ')}`);
+          }
+          const compareAt = Number(row?.compareAtPrice) || 0;
+          if (compareAt > 0 && compareAt <= price) {
+            throw new ValidationException(`Compare-at price for ${value} must be higher than its selling price`);
+          }
+          const stock = Math.max(Math.floor(Number(row?.stock) || 0), 0);
+          const id = text(row?.id, 80) || `v_${crypto.randomBytes(6).toString('hex')}`;
+          const existingVariant = (product.variants ?? []).find((variant) => String(variant.id) === id);
+          const media = (Array.isArray(row?.media) ? row.media : []).slice(0, 3).map((item, index) => {
+            const url = text(item?.url, 1000);
+            if (!url) throw new ValidationException(`Add a valid media URL for ${value}`);
+            const type = item?.type === 'video' ? 'video' : 'image';
+            const numberOrNull = (entry) => {
+              if (entry === null || entry === undefined || entry === '') return null;
+              const numeric = Number(entry);
+              return Number.isFinite(numeric) ? numeric : null;
+            };
+            return {
+              type,
+              url,
+              thumbnailUrl: text(item?.thumbnailUrl, 1000),
+              width: numberOrNull(item?.width),
+              height: numberOrNull(item?.height),
+              duration: numberOrNull(item?.duration),
+              order: index,
+            };
+          });
+          return {
+            id,
+            value,
+            value2,
+            price: money(price),
+            compareAtPrice: money(compareAt),
+            stock,
+            soldCount: Math.max(Math.floor(Number(existingVariant?.soldCount) || 0), 0),
+            media,
+          };
+        });
+        const ids = new Set(variants.map((variant) => variant.id));
+        if (ids.size !== variants.length) throw new ValidationException('Option values need unique ids');
+        fields.variants = variants;
+        fields.optionName = optionName;
+        fields.optionName2 = optionName2;
+        fields.retailPrice = Math.min(...variants.map((variant) => variant.price));
+        fields.compareAtPrice = Math.max(...variants.map((variant) => variant.compareAtPrice));
+        fields.stock = variants.reduce((sum, variant) => sum + variant.stock, 0);
+      }
+    }
     if (body.stock !== undefined) {
+      if (Array.isArray(product.variants) && product.variants.length > 0) {
+        throw new ValidationException('Update stock on each option value');
+      }
       if (product.supplierType !== 'partner') {
         throw new ValidationException('Stock for MarketSpase-owned listings is managed by stock receipts');
       }
       fields.stock = Math.max(Math.floor(Number(body.stock) || 0), 0);
+    }
+    if (body.lowStockThreshold !== undefined) {
+      fields.lowStockThreshold = Math.max(Math.floor(Number(body.lowStockThreshold) || 0), 0);
     }
     if (body.status !== undefined) {
       if (!['draft', 'published', 'paused'].includes(body.status)) {
@@ -312,8 +665,20 @@ export class StoreRepository {
       }
       fields.status = body.status;
     }
+    const nextRetail = Number(fields.retailPrice ?? product.retailPrice) || 0;
+    const nextCompareAt = Number(fields.compareAtPrice ?? product.compareAtPrice) || 0;
+    if (nextCompareAt > 0 && nextCompareAt <= nextRetail) {
+      throw new ValidationException('Compare-at price must be higher than the selling price');
+    }
+    if (body.stock !== undefined || body.variants !== undefined || body.lowStockThreshold !== undefined) {
+      const nextStockValue = Number(fields.stock ?? product.stock) || 0;
+      const nextThreshold = Number(fields.lowStockThreshold ?? product.lowStockThreshold) || 0;
+      if (nextThreshold > 0 && nextStockValue > nextThreshold) {
+        fields.lowStockNotifiedAt = null;
+      }
+    }
 
-    const wantsLive = body.status === 'published' || body.retailPrice !== undefined;
+    const wantsLive = body.status === 'published' || body.retailPrice !== undefined || body.variants !== undefined;
     if (wantsLive && product.supplierType === 'partner' && product.productId) {
       const catalog = await ProductModel.findById(product.productId)
         .select('status approvalStatus pricing supplierPricing retailPrice')
@@ -571,7 +936,7 @@ export class StoreRepository {
 
   async listPublicStores({ q, state, city, limit = 30, cursor = null } = {}) {
     const size = Math.min(Math.max(Number(limit) || 30, 1), 50);
-    const match = { status: 'published' };
+    const match = { status: 'published', paused: { $ne: true } };
     const buyerState = text(state, 120).toLowerCase();
     const buyerCity = text(city, 120).toLowerCase();
     const query = text(q, 120);

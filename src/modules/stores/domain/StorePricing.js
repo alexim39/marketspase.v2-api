@@ -30,6 +30,15 @@ export const storeOrderTtlMinutes = () => {
 export const toKobo = (naira) => Math.round((Number(naira) || 0) * 100);
 export const fromKobo = (kobo) => Math.round(Number(kobo) || 0) / 100;
 
+/** Pick a store delivery fee by buyer state; falls back to the flat store fee. */
+export const storeDeliveryFeeForState = (store = {}, state = '') => {
+  const clean = String(state ?? '').trim().toLowerCase();
+  const zone = (store.deliveryZones ?? []).find((entry) => (
+    (entry?.states ?? []).some((value) => String(value ?? '').trim().toLowerCase() === clean)
+  ));
+  return Number.isFinite(Number(zone?.fee)) ? Number(zone.fee) : (Number(store.deliveryFee) || 0);
+};
+
 export const storeCheckoutReturnUrl = () => {
   const configured = String(process.env.STORE_CHECKOUT_RETURN_URL ?? '').trim();
   if (configured) return configured;

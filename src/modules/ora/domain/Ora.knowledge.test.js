@@ -54,7 +54,9 @@ test('platform knowledge carries the offer, activation, member journey and costs
   assert.match(facts, /new account is a member/i);
   assert.match(facts, /fair allocation/i);
   assert.match(facts, /three priorities and one momentum item/i);
-  assert.match(facts, /Initial Planning Orientation/);
+  assert.match(facts, /Platform Orientation & Business Model/);
+  assert.match(facts, /Product Selling Essentials/);
+  assert.match(facts, /Drop-Shipping & Supplier Playbook/);
   assert.match(facts, /mentor bonus/i);
   assert.match(facts, /store service fee/i);
   assert.match(facts, /Sell a product/i);

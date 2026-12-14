@@ -49,6 +49,27 @@ export const notifyListingStockDepleted = ({
   priority: 'high',
 }, deps);
 
+/** A listing or option is running low, before it reaches zero. */
+export const notifyLowStock = ({
+  partnerId, listingId, productName, lowItems = [], eventKey = '',
+}, deps = {}) => {
+  const summary = lowItems
+    .slice(0, 4)
+    .map((item) => `${clean(item.label, 80) || 'option'} (${Number(item.stock) || 0} left)`)
+    .join(', ');
+  return notify({
+    recipientId: partnerId,
+    title: `Low stock: ${clean(productName, 100) || 'listing'}`,
+    body: `${summary || 'An option is running low'}. Add stock before customers are turned away.`,
+    icon: 'inventory_2',
+    link: '/dashboard/products/my-store',
+    key: eventKey
+      ? `listing-low-stock:${clean(listingId, 80)}:${clean(eventKey, 40)}`
+      : undefined,
+    priority: 'medium',
+  }, deps);
+};
+
 /** A supplier account was suspended, so supplier products are hidden. */
 export const notifySupplierSuspended = ({
   supplierId, reason = '', eventKey = '',

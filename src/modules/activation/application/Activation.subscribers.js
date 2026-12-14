@@ -29,7 +29,7 @@ export const buildActivationHandlers = ({ stored, notify, delivery = null, partn
         category: 'system',
         priority: 'high',
         title: `Welcome to MarketSpase, ${resolvedName}!`,
-        body: 'Complete your profile, take the IPO course, add your first prospect and set your first goal — your Daily Action Center guides you daily.',
+        body: 'Complete your profile, take the Platform Orientation course, add your first prospect and set your first goal — your Daily Action Center guides you daily.',
         icon: 'celebration',
         link: '/dashboard',
         key,

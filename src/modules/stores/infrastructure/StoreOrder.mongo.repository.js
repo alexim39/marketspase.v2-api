@@ -36,6 +36,7 @@ import {
   storeReturnWindowDays,
   storeOrderTtlMinutes,
   partnerPendingKoboFor,
+  storeDeliveryFeeForState,
   storePricing,
   storeServiceFeePercent,
   toKobo,
@@ -46,6 +47,7 @@ import {
   storeOrderTrackingUrl,
   verifyStoreOrderAccessToken,
 } from '../domain/StoreOrderAccess.js';
+import { normaliseCustomerEmail } from '../domain/StoreCustomerAccess.js';
 
 const hasId = (value) => /^[a-fA-F0-9]{24}$/.test(String(value ?? ''));
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
@@ -83,6 +85,8 @@ export const publicOrder = (order) => ({
     country: order.customer?.country ?? 'Nigeria',
     note: order.customer?.note ?? '',
   },
+  deliveryMethod: order.deliveryMethod === 'pickup' ? 'pickup' : 'delivery',
+  shareChannel: order.shareChannel ?? '',
   items: (order.items ?? []).map((item) => ({
     storeProductId: String(item.storeProductId),
     productId: String(item.productId),
@@ -92,6 +96,8 @@ export const publicOrder = (order) => ({
     name: item.name,
     image: item.image ?? '',
     category: item.category ?? 'Essentials',
+    variantId: item.variantId ?? '',
+    variantLabel: item.variantLabel ?? '',
     unitPrice: fromKobo(item.unitPriceKobo),
     quantity: Number(item.quantity) || 0,
     lineTotal: fromKobo(item.lineTotalKobo),
@@ -296,13 +302,15 @@ const normaliseItems = (items = []) => {
   return items.map((item) => {
     const storeProductId = text(item?.storeProductId, 24);
     if (!hasId(storeProductId)) throw new ValidationException('Invalid store product');
-    if (seen.has(storeProductId)) throw new ValidationException('Duplicate product in cart');
-    seen.add(storeProductId);
+    const variantId = text(item?.variantId, 80);
+    const key = `${storeProductId}:${variantId}`;
+    if (seen.has(key)) throw new ValidationException('Duplicate product in cart');
+    seen.add(key);
     const quantity = Math.floor(Number(item?.quantity));
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
       throw new ValidationException('Quantity must be between 1 and 99');
     }
-    return { storeProductId, quantity };
+    return { storeProductId, variantId, quantity };
   });
 };
 
@@ -372,6 +380,9 @@ export class StoreOrderRepository {
     if (!cleanSlug) throw new NotFoundException('Store not found');
     const store = await StoreModel.findOne({ slug: cleanSlug, status: 'published' }).lean();
     if (!store) throw new NotFoundException('Store not found');
+    if (store.paused === true) {
+      throw new ConflictException('This store is temporarily paused. Please try again later.');
+    }
     const storeOwner = await PartnersModel.findById(store.partnerId)
       .select('accountState kycStatus suspendedAt')
       .lean()
@@ -431,7 +442,25 @@ export class StoreOrderRepository {
           `${listing.name} has only ${Math.max(Number(listing.stock) || 0, 0)} left`,
         );
       }
-      const unitPriceKobo = toKobo(listing.retailPrice);
+      const variants = Array.isArray(listing.variants) ? listing.variants : [];
+      let variant = null;
+      if (variants.length > 0) {
+        if (!requestedItem.variantId) {
+          throw new ConflictException(`Choose an option for ${listing.name}`);
+        }
+        variant = variants.find((row) => String(row.id) === String(requestedItem.variantId));
+        if (!variant) {
+          throw new ConflictException(`${listing.name} is no longer available in that option`);
+        }
+        if (Number(variant.stock) < requestedItem.quantity) {
+          throw new ConflictException(
+            `${listing.name} (${variant.value}) has only ${Math.max(Number(variant.stock) || 0, 0)} left`,
+          );
+        }
+      } else if (requestedItem.variantId) {
+        throw new ConflictException(`${listing.name} no longer has options. Refresh your cart.`);
+      }
+      const unitPriceKobo = toKobo(variant?.price ?? listing.retailPrice);
       if (unitPriceKobo <= 0) {
         throw new ConflictException(`${listing.name} is not available for checkout`);
       }
@@ -480,6 +509,10 @@ export class StoreOrderRepository {
         name: listing.name,
         image: listing.image ?? '',
         category: listing.category ?? 'Essentials',
+        variantId: variant ? String(variant.id) : '',
+        variantLabel: variant
+          ? [variant.value, variant.value2].filter(Boolean).join(' / ')
+          : '',
         unitPriceKobo,
         quantity: requestedItem.quantity,
         lineTotalKobo,
@@ -499,7 +532,17 @@ export class StoreOrderRepository {
     const supplierName = supplierId
       ? (catalogProducts.find((product) => String(product.supplierId) === supplierId)?.supplierName ?? '')
       : '';
-    const deliveryKobo = toKobo(store.deliveryFee);
+    const deliveryMethod = body.deliveryMethod === 'pickup' ? 'pickup' : 'delivery';
+    if (deliveryMethod === 'pickup' && store.pickupEnabled !== true) {
+      throw new ValidationException('Pickup is not available for this store');
+    }
+    const freeDelivery = deliveryMethod === 'delivery'
+      && Number(store.freeDeliveryThreshold) > 0
+      && merchandiseKobo >= toKobo(store.freeDeliveryThreshold);
+    const zoneFee = storeDeliveryFeeForState(store, body.customer?.state);
+    const deliveryKobo = deliveryMethod === 'pickup' || freeDelivery
+      ? 0
+      : toKobo(zoneFee);
     if (supplierId) supplierAmountKobo += deliveryKobo;
 
     const customer = cleanCustomer(body.customer);
@@ -531,19 +574,43 @@ export class StoreOrderRepository {
         const opts = session ? { session } : {};
 
         for (const item of items) {
-          const reserved = await StoreProductModel.findOneAndUpdate(
-            {
-              _id: item.storeProductId,
-              storeId: store._id,
-              status: 'published',
-              stock: { $gte: item.quantity },
-            },
-            { $inc: { stock: -item.quantity } },
-            { new: true, ...opts },
-          );
+          const reserved = item.variantId
+            ? await StoreProductModel.findOneAndUpdate(
+              {
+                _id: item.storeProductId,
+                storeId: store._id,
+                status: 'published',
+                stock: { $gte: item.quantity },
+                variants: {
+                  $elemMatch: { id: item.variantId, stock: { $gte: item.quantity } },
+                },
+              },
+              {
+                $inc: {
+                  stock: -item.quantity,
+                  'variants.$[option].stock': -item.quantity,
+                },
+              },
+              {
+                new: true,
+                ...opts,
+                arrayFilters: [{ 'option.id': item.variantId }],
+              },
+            )
+            : await StoreProductModel.findOneAndUpdate(
+              {
+                _id: item.storeProductId,
+                storeId: store._id,
+                status: 'published',
+                stock: { $gte: item.quantity },
+              },
+              { $inc: { stock: -item.quantity } },
+              { new: true, ...opts },
+            );
           if (!reserved) {
+            const label = item.variantLabel ? ` (${item.variantLabel})` : '';
             throw new ConflictException(
-              `${item.name} just went out of stock. Refresh your cart and try again.`,
+              `${item.name}${label} just went out of stock. Refresh your cart and try again.`,
             );
           }
         }
@@ -573,6 +640,8 @@ export class StoreOrderRepository {
             supplierName,
             fulfilmentMode: supplierId ? 'supplier_drop_ship' : 'store',
             customer,
+            deliveryMethod,
+            shareChannel: text(body.shareChannel, 40),
             items,
             amounts: {
               ...amounts,
@@ -609,10 +678,23 @@ export class StoreOrderRepository {
     } catch (error) {
       if (!sessionUsed) {
         for (const item of items) {
-          await StoreProductModel.updateOne(
-            { _id: item.storeProductId, storeId: store._id },
-            { $inc: { stock: item.quantity } },
-          ).catch(() => null);
+          if (item.variantId) {
+            await StoreProductModel.updateOne(
+              { _id: item.storeProductId, storeId: store._id },
+              {
+                $inc: {
+                  stock: item.quantity,
+                  'variants.$[option].stock': item.quantity,
+                },
+              },
+              { arrayFilters: [{ 'option.id': item.variantId }] },
+            ).catch(() => null);
+          } else {
+            await StoreProductModel.updateOne(
+              { _id: item.storeProductId, storeId: store._id },
+              { $inc: { stock: item.quantity } },
+            ).catch(() => null);
+          }
         }
         for (const [productId, quantity] of supplierStockRequirements) {
           await ProductModel.updateOne(
@@ -790,8 +872,17 @@ export class StoreOrderRepository {
         if (quantity <= 0) continue;
         await StoreProductModel.updateOne(
           { _id: item.storeProductId, partnerId: claimed.partnerId },
-          { $inc: { soldCount: quantity } },
-          opts,
+          item.variantId
+            ? {
+              $inc: {
+                soldCount: quantity,
+                'variants.$[option].soldCount': quantity,
+              },
+            }
+            : { $inc: { soldCount: quantity } },
+          item.variantId
+            ? { ...opts, arrayFilters: [{ 'option.id': item.variantId }] }
+            : opts,
         );
         if (item.supplierType !== 'partner') {
           await StoreInventoryModel.updateOne(
@@ -876,6 +967,16 @@ export class StoreOrderRepository {
           },
           opts,
         );
+        await StoreCustomerLeadModel.updateOne(
+          {
+            partnerId: claimed.partnerId,
+            phoneKey: claimed.customer.phoneKey,
+            recoverySentAt: { $ne: null },
+            recoveredAt: null,
+          },
+          { $set: { recoveredAt: paidAt } },
+          opts,
+        ).catch(() => null);
       }
 
       return { deduped: false, paymentFeeKobo, partnerPendingKobo };
@@ -913,8 +1014,39 @@ export class StoreOrderRepository {
     return result;
   }
 
-  async listPartnerOrders(partnerId, { status, limit = 100 } = {}) {
-    if (!hasId(partnerId)) throw new ValidationException('Invalid partner');
+  /** Customer-safe order history for the email magic-link portal. */
+  async listCustomerOrders(email) {
+    const clean = normaliseCustomerEmail(email);
+    if (!clean || !clean.includes('@')) return [];
+    const orders = await StoreOrderModel.find({
+      'customer.email': clean,
+      'payment.status': { $in: ['paid', 'refunded'] },
+    }).sort({ createdAt: -1 }).limit(50).lean();
+    return orders.map((order) => ({
+      id: String(order._id),
+      reference: order.reference,
+      orderNumber: order.orderNumber,
+      store: {
+        slug: order.storeSlug,
+        name: order.storeName,
+      },
+      status: order.status,
+      paymentStatus: order.payment?.status ?? 'pending',
+      total: fromKobo(order.amounts?.totalKobo),
+      itemCount: (order.items ?? []).reduce((sum, item) => sum + (Number(item.quantity) || 0), 0),
+      items: (order.items ?? []).slice(0, 5).map((item) => ({
+        name: item.name,
+        image: item.image ?? '',
+        quantity: Number(item.quantity) || 0,
+        variantLabel: item.variantLabel ?? '',
+      })),
+      createdAt: order.createdAt,
+      deliveredAt: order.deliveredAt ?? null,
+      trackingUrl: storeOrderTrackingUrl(order),
+    }));
+  }
+
+  async listPartnerOrders(partnerId, { status, limit = 100 } = {}) {    if (!hasId(partnerId)) throw new ValidationException('Invalid partner');
     const filter = { partnerId: new mongoose.Types.ObjectId(partnerId) };
     if (status) filter.status = status;
     const orders = await StoreOrderModel.find(filter)
@@ -922,6 +1054,68 @@ export class StoreOrderRepository {
       .limit(Math.min(Math.max(Number(limit) || 100, 1), 100))
       .lean();
     return orders.map(publicOrder);
+  }
+
+  /**
+   * CSV statement for a date window. Includes paid and refunded orders so the
+   * partner can reconcile gross sales, fees, delivery and escrow releases.
+   */
+  async getPartnerStatement(partnerId, { from = '', to = '' } = {}) {
+    if (!hasId(partnerId)) throw new ValidationException('Invalid partner');
+    const now = new Date();
+    const defaultStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const start = from ? new Date(`${from}T00:00:00.000Z`) : defaultStart;
+    const end = to ? new Date(`${to}T23:59:59.999Z`) : now;
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+      throw new ValidationException('Choose a valid statement date range');
+    }
+    const orders = await StoreOrderModel.find({
+      partnerId: new mongoose.Types.ObjectId(partnerId),
+      createdAt: { $gte: start, $lte: end },
+      'payment.status': { $in: ['paid', 'refunded'] },
+    }).sort({ createdAt: 1 }).lean();
+
+    const cell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+    const dateOnly = (value) => (
+      value ? new Date(value).toISOString().slice(0, 10) : ''
+    );
+    const header = [
+      'Order number', 'Order date', 'Status', 'Customer', 'Delivery method',
+      'Merchandise', 'Delivery', 'Service fee', 'Payment fee', 'Partner earnings',
+      'Escrow status', 'Escrow release date', 'Refunded at', 'Refund reference',
+    ];
+    const rows = orders.map((order) => [
+      order.orderNumber,
+      dateOnly(order.createdAt),
+      order.status,
+      order.customer?.name ?? '',
+      order.deliveryMethod === 'pickup' ? 'Pickup' : 'Delivery',
+      fromKobo(order.amounts?.merchandiseKobo),
+      fromKobo(order.amounts?.deliveryKobo),
+      fromKobo(order.amounts?.serviceFeeKobo),
+      fromKobo(order.amounts?.paymentFeeKobo),
+      fromKobo(order.amounts?.partnerPendingKobo),
+      order.escrow?.status ?? 'none',
+      dateOnly(order.escrow?.releasedAt || order.escrow?.releaseAt),
+      dateOnly(order.refundedAt),
+      order.refundReference ?? '',
+    ]);
+    const csv = [header, ...rows].map((row) => row.map(cell).join(',')).join('\r\n');
+    const filename = `marketspase-statement-${dateOnly(start)}-${dateOnly(end)}.csv`;
+    return {
+      filename,
+      csv,
+      from: dateOnly(start),
+      to: dateOnly(end),
+      count: orders.length,
+      totals: {
+        merchandise: fromKobo(orders.reduce((sum, order) => sum + (Number(order.amounts?.merchandiseKobo) || 0), 0)),
+        delivery: fromKobo(orders.reduce((sum, order) => sum + (Number(order.amounts?.deliveryKobo) || 0), 0)),
+        serviceFee: fromKobo(orders.reduce((sum, order) => sum + (Number(order.amounts?.serviceFeeKobo) || 0), 0)),
+        paymentFee: fromKobo(orders.reduce((sum, order) => sum + (Number(order.amounts?.paymentFeeKobo) || 0), 0)),
+        earnings: fromKobo(orders.reduce((sum, order) => sum + (Number(order.amounts?.partnerPendingKobo) || 0), 0)),
+      },
+    };
   }
 
   async getPartnerEarnings(partnerId) {
@@ -1462,8 +1656,17 @@ export class StoreOrderRepository {
         if (quantity <= 0) continue;
         await StoreProductModel.updateOne(
           { _id: item.storeProductId, partnerId: cancelled.partnerId },
-          { $inc: { stock: quantity } },
-          opts,
+          item.variantId
+            ? {
+              $inc: {
+                stock: quantity,
+                'variants.$[option].stock': quantity,
+              },
+            }
+            : { $inc: { stock: quantity } },
+          item.variantId
+            ? { ...opts, arrayFilters: [{ 'option.id': item.variantId }] }
+            : opts,
         );
         if (item.productStockTracked) {
           await ProductModel.updateOne(
@@ -1761,8 +1964,19 @@ export class StoreOrderRepository {
           if (quantity <= 0) continue;
           await StoreProductModel.updateOne(
             { _id: item.storeProductId, partnerId: claimed.partnerId },
-            { $inc: { stock: quantity, soldCount: -quantity } },
-            opts,
+            item.variantId
+              ? {
+                $inc: {
+                  stock: quantity,
+                  soldCount: -quantity,
+                  'variants.$[option].stock': quantity,
+                  'variants.$[option].soldCount': -quantity,
+                },
+              }
+              : { $inc: { stock: quantity, soldCount: -quantity } },
+            item.variantId
+              ? { ...opts, arrayFilters: [{ 'option.id': item.variantId }] }
+              : opts,
           );
           if (item.productStockTracked) {
             await ProductModel.updateOne(

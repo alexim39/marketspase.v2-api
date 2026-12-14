@@ -114,7 +114,7 @@ describe('mentor handoff playbook', () => {
     });
     assert.equal(
       text,
-      'Hi Precious Moses, I’m Alex Imenwo, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
+      'Hi Precious Moses, I’m Alex Imenwo, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the Platform Orientation course. When you’re ready, reply here and I’ll help you with the next step.',
     );
     assert.doesNotMatch(text, /I’m you,/);
   });

@@ -20,7 +20,7 @@ export const MENTOR_HANDOFF_TEMPLATES = Object.freeze([
     key: 'welcome_first_step',
     label: 'Warm welcome + first step',
     subject: 'Welcome to the team — your first step',
-    body: 'Hi {{memberName}}, I’m {{mentorName}}, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the IPO course. When you’re ready, reply here and I’ll help you with the next step.',
+    body: 'Hi {{memberName}}, I’m {{mentorName}}, your MarketSpase mentor. Welcome to the team. Your first step is to complete your profile and start the Platform Orientation course. When you’re ready, reply here and I’ll help you with the next step.',
   },
   {
     key: 'quick_checkin',
@@ -32,13 +32,13 @@ export const MENTOR_HANDOFF_TEMPLATES = Object.freeze([
     key: 'activation_help',
     label: 'Activation help',
     subject: 'I’m here to help you settle in',
-    body: 'Hi {{memberName}}, I’m here to help you settle in. Your next step is to finish your profile and start the IPO course. Reply here if you’d like me to go through it with you.',
+    body: 'Hi {{memberName}}, I’m here to help you settle in. Your next step is to finish your profile and start the Platform Orientation course. Reply here if you’d like me to go through it with you.',
   },
   {
     key: 'first_week_plan',
     label: 'First-week plan',
     subject: 'Your first week on MarketSpase',
-    body: 'Hi {{memberName}}, welcome. In your first week, focus on three things: complete your profile, finish the IPO course, and add one person to your pipeline. I’m here if you need help.',
+    body: 'Hi {{memberName}}, welcome. In your first week, focus on three things: complete your profile, finish the Platform Orientation course, and add one person to your pipeline. I’m here if you need help.',
   },
   {
     key: 'no_pressure_call',

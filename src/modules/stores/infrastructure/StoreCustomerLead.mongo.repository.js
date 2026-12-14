@@ -30,6 +30,15 @@ const toPublic = (row) => ({
   lastOutreachAt: row.lastOutreachAt ?? null,
   lastOutreachChannel: row.lastOutreachChannel ?? '',
   outreachCount: Number(row.outreachCount) || 0,
+  communications: (row.communications ?? []).map((entry) => ({
+    channel: entry.channel ?? 'note',
+    outcome: entry.outcome ?? 'other',
+    note: entry.note ?? '',
+    at: entry.at ?? null,
+  })),
+  recoverySentFor: row.recoverySentFor ?? null,
+  recoverySentAt: row.recoverySentAt ?? null,
+  recoveredAt: row.recoveredAt ?? null,
   createdAt: row.createdAt ?? null,
   updatedAt: row.updatedAt ?? null,
 });
@@ -61,11 +70,21 @@ export class StoreCustomerLeadRepository {
       dormant: { paidOrders: { $gte: 1 }, lastPaidAt: { $lte: dormantBefore } },
       loyal: { paidOrders: { $gte: 3 } },
     };
-    if (segment && segment !== 'all' && segmentFilters[segment]) {
+    if (segment === 'abandoned') {
+      const abandonedSince = new Date(Date.now() - 7 * 86400000);
+      filter.lastCheckoutAt = { $gte: abandonedSince };
+      filter.$expr = { $gt: ['$checkoutCount', '$paidOrders'] };
+    } else if (segment && segment !== 'all' && segmentFilters[segment]) {
       Object.assign(filter, segmentFilters[segment]);
     }
 
-    const [rows, total, summaryRows, statusRows, newThisMonth, repeatCustomers, dormantCustomers, loyalCustomers, newCustomers] = await Promise.all([
+    const abandonedFilter = {
+      partnerId: pid,
+      lastCheckoutAt: { $gte: new Date(Date.now() - 7 * 86400000) },
+      $expr: { $gt: ['$checkoutCount', '$paidOrders'] },
+    };
+
+    const [rows, total, summaryRows, statusRows, newThisMonth, repeatCustomers, dormantCustomers, loyalCustomers, newCustomers, abandonedCustomers] = await Promise.all([
       StoreCustomerLeadModel.find(filter).sort({ lastCheckoutAt: -1 }).skip(sk).limit(lim).lean(),
       StoreCustomerLeadModel.countDocuments(filter),
       StoreCustomerLeadModel.aggregate([
@@ -81,6 +100,7 @@ export class StoreCustomerLeadRepository {
       StoreCustomerLeadModel.countDocuments({ partnerId: pid, ...segmentFilters.dormant }),
       StoreCustomerLeadModel.countDocuments({ partnerId: pid, ...segmentFilters.loyal }),
       StoreCustomerLeadModel.countDocuments({ partnerId: pid, ...segmentFilters.new }),
+      StoreCustomerLeadModel.countDocuments(abandonedFilter),
     ]);
 
     return {
@@ -97,6 +117,7 @@ export class StoreCustomerLeadRepository {
           repeat: repeatCustomers,
           dormant: dormantCustomers,
           loyal: loyalCustomers,
+          abandoned: abandonedCustomers,
         },
       },
       statusCounts: statusCounts(statusRows),
@@ -139,6 +160,38 @@ export class StoreCustomerLeadRepository {
       { _id: id, partnerId },
       {
         $set: { lastOutreachAt: new Date(), lastOutreachChannel: value },
+        $inc: { outreachCount: 1 },
+      },
+      { new: true },
+    ).lean();
+    if (!row) throw new NotFoundException('Customer not found');
+    return toPublic(row);
+  }
+
+  /**
+   * Append a conversation outcome to the customer's timeline. This is a CRM
+   * log, not a real-time chat transcript.
+   */
+  async recordCommunication(partnerId, id, { channel = 'note', outcome = 'other', note = '' } = {}) {
+    if (!hasId(partnerId) || !hasId(id)) throw new ValidationException('Invalid customer');
+    const allowedChannels = ['whatsapp', 'email', 'call', 'note'];
+    const allowedOutcomes = ['connected', 'no_answer', 'interested', 'ordered', 'not_interested', 'other'];
+    const cleanChannel = allowedChannels.includes(channel) ? channel : 'note';
+    const cleanOutcome = allowedOutcomes.includes(outcome) ? outcome : 'other';
+    const entry = {
+      channel: cleanChannel,
+      outcome: cleanOutcome,
+      note: String(note ?? '').trim().slice(0, 500),
+      at: new Date(),
+    };
+    const row = await StoreCustomerLeadModel.findOneAndUpdate(
+      { _id: id, partnerId },
+      {
+        $push: { communications: { $each: [entry], $slice: -50 } },
+        $set: {
+          lastOutreachAt: entry.at,
+          lastOutreachChannel: cleanChannel,
+        },
         $inc: { outreachCount: 1 },
       },
       { new: true },

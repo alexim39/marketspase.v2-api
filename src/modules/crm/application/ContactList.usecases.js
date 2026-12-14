@@ -96,15 +96,15 @@ export class ListActivationBoardUseCase {
 
       let nextAction = 'Training complete — support first sale';
       let nextTone = 'ok';
-      if (!ipoDone) { nextAction = 'Complete IPO'; nextTone = 'warn'; }
-      else if (!qsgDone) { nextAction = 'Complete QSG'; nextTone = 'warn'; }
-      else if (!smoDone) { nextAction = 'Complete SMO'; nextTone = 'warn'; }
+      if (!ipoDone) { nextAction = 'Complete Platform Orientation'; nextTone = 'warn'; }
+      else if (!qsgDone) { nextAction = 'Complete Product Selling Essentials'; nextTone = 'warn'; }
+      else if (!smoDone) { nextAction = 'Complete Sales Operating System'; nextTone = 'warn'; }
 
       const tasks = [
         { key: 'profile', label: 'Profile and contact details complete', done: profileDone },
-        { key: 'ipo', label: 'IPO confirmed', done: ipoDone },
-        { key: 'qsg', label: 'QSG confirmed', done: qsgDone },
-        { key: 'smo', label: 'SMO confirmed', done: smoDone },
+        { key: 'ipo', label: 'Orientation confirmed', done: ipoDone },
+        { key: 'qsg', label: 'Selling confirmed', done: qsgDone },
+        { key: 'smo', label: 'Sales OS confirmed', done: smoDone },
         { key: 'checkin', label: 'First mentor check-in logged', done: memberCheckins.length > 0 },
       ];
       const completed = tasks.filter((task) => task.done).length;

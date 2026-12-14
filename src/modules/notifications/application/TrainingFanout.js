@@ -111,7 +111,7 @@ export class TrainingFanoutUseCase {
           item: {
             category: 'progression',
             priority: 'high',
-            title: 'Training track complete — IPO, QSG, SMO!',
+            title: 'Training track complete — Orientation, Selling, Sales OS!',
             body: 'All three confirmed. Open My Journey to see what unlocked next.',
             icon: 'celebration',
             link: '/dashboard/progress',
@@ -137,7 +137,7 @@ export class TrainingFanoutUseCase {
               category: 'team',
               priority: 'medium',
               title: `${name} finished the full training track`,
-              body: `${name} completed IPO, QSG and SMO. Recognise them and point at their next gate.`,
+              body: `${name} completed Platform Orientation, Product Selling and Sales Operating System. Recognise them and point at their next gate.`,
               icon: 'military_tech',
               link: '/dashboard/network/tree',
               key: uplineKey,

@@ -23,6 +23,8 @@ const baseStore = (store) => ({
   banner: store.banner ?? '',
   status: store.status,
   deliveryFee: Number(store.deliveryFee) || 0,
+  paused: store.paused === true,
+  pauseNote: store.pauseNote ?? '',
   suspensionReason: store.suspensionReason ?? '',
   suspendedAt: store.suspendedAt ?? null,
   createdAt: store.createdAt,
@@ -60,6 +62,21 @@ export class StoreAdminRepository {
               $sum: { $cond: [{ $eq: ['$status', 'published'] }, 1, 0] },
             },
             stockUnits: { $sum: '$stock' },
+            lowStockCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ['$status', 'published'] },
+                      { $gt: ['$stock', 0] },
+                      { $lte: ['$stock', { $ifNull: ['$lowStockThreshold', 5] }] },
+                    ],
+                  },
+                  1,
+                  0,
+                ],
+              },
+            },
           },
         },
       ]),
@@ -72,6 +89,16 @@ export class StoreAdminRepository {
             paidOrders: {
               $sum: { $cond: [{ $eq: ['$payment.status', 'paid'] }, 1, 0] },
             },
+            paidKobo: {
+              $sum: {
+                $cond: [
+                  { $eq: ['$payment.status', 'paid'] },
+                  '$amounts.merchandiseKobo',
+                  0,
+                ],
+              },
+            },
+            lastOrderAt: { $max: '$createdAt' },
           },
         },
       ]),
@@ -93,8 +120,11 @@ export class StoreAdminRepository {
         productCount: Number(product?.productCount) || 0,
         publishedCount: Number(product?.publishedCount) || 0,
         stockUnits: Number(product?.stockUnits) || 0,
+        lowStockCount: Number(product?.lowStockCount) || 0,
         orderCount: Number(order?.orderCount) || 0,
         paidOrders: Number(order?.paidOrders) || 0,
+        paidRevenue: Math.round((Number(order?.paidKobo) || 0) / 100) / 100,
+        lastOrderAt: order?.lastOrderAt ?? null,
         partner: partner ? {
           id: String(partner._id),
           username: partner.username ?? '',

@@ -213,7 +213,7 @@ export class UpdateMilestonesUseCase {
   async execute({ partnerId, patch }) {
     const built = buildMilestonePatch(patch);
     const keys = Object.keys(built).map((k) => k.split('.')[0]);
-    // IPO/QSG/SMO are verified by the course certificate itself. Record them
+    // Orientation/Selling/Sales OS are verified by the course certificate itself. Record them
     // as confirmed in the same write so no upline action is required.
     const now = new Date();
     for (const key of TRAINING_CONFIRM_KEYS) {

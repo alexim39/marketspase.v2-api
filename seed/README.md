@@ -1,6 +1,20 @@
-# IPO course snapshot
+# Academy course snapshots
 
-This folder preserves the exact **Initial Planning Orientation (IPO)**, **Quick Start Guide (QSG)**, **Standard Method of Operation (SMO)** and **Leadership Development** training records from the `marketspaseV2` database.
+This folder preserves the legacy **Initial Planning Orientation (IPO)**, **Quick Start Guide (QSG)**, **Standard Method of Operation (SMO)** and **Leadership Development** training records from the `marketspaseV2` database.
+
+## Current curriculum
+
+The live Academy is now the hybrid curriculum in `scripts/data/academy-hybrid-courses.js`. Apply it with:
+
+```bash
+npm run backup:academy      # snapshot courses, lessons and progress first
+npm run seed:academy:validate
+npm run seed:academy
+```
+
+The migration updates the four rank courses in place by milestone, so course ids, lesson ids and member progress survive. It creates the Social Selling, Digital Marketing and Drop-Shipping electives, and archives the surplus recruiting lessons instead of deleting them.
+
+The files below are legacy snapshots. They are useful for historical restoration only; do not run the old content seeds after applying `seed:academy` unless you intend to roll back the curriculum.
 
 ## Files
 
@@ -61,4 +75,4 @@ The restore scripts use the raw MongoDB driver, preserve the original ids and ti
 - The snapshots contain quiz answer keys. Keep the repository private.
 - The original admin id is stored in `createdBy` / `updatedBy` as part of the exact records. If the admin account is recreated with a different id after a wipe, the courses still work normally; those metadata references will point to the old id.
 - The restore scripts only restore training courses and lessons. They do not restore partners, progress, certificates, transactions or other collections.
-- `seed-ipo-course.js` and `seed-remaining-courses.js` are content seed utilities. Use the `restore:*` commands when exact reproduction is required.
+- `seed-ipo-course.js`, `seed-remaining-courses.js` and `seed-recruiting-course.js` are legacy content workers. They still write the old network-marketing curriculum; use `seed:academy` for the current hybrid Academy. Use the `restore:*` commands when exact historical reproduction is required.

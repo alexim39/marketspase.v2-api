@@ -65,9 +65,9 @@ const asGoalPraise = (g) => ({
 });
 
 const TRAINING_DUE_KEYS = [
-  ['ipo', 'IPO'],
-  ['qsg', 'QSG'],
-  ['smo', 'SMO'],
+  ['ipo', 'Orientation'],
+  ['qsg', 'Selling'],
+  ['smo', 'Sales OS'],
 ];
 
 const asTrainingDue = (label) => ({

@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { partnerPendingKoboFor, storePricing, toKobo, fromKobo, storeServiceFeePercent } from './StorePricing.js';
+import { partnerPendingKoboFor, storeDeliveryFeeForState, storePricing, toKobo, fromKobo, storeServiceFeePercent } from './StorePricing.js';
+
+test('store delivery fee follows the buyer state zone and falls back to the flat fee', () => {
+  const store = {
+    deliveryFee: 1500,
+    deliveryZones: [
+      { states: ['Lagos', 'Abuja'], fee: 2500 },
+      { states: ['Rivers'], fee: 1800 },
+    ],
+  };
+  assert.equal(storeDeliveryFeeForState(store, 'lagos'), 2500);
+  assert.equal(storeDeliveryFeeForState(store, 'Rivers'), 1800);
+  assert.equal(storeDeliveryFeeForState(store, 'Kano'), 1500);
+  assert.equal(storeDeliveryFeeForState({ deliveryFee: 0 }, 'Lagos'), 0);
+});
 
 test('store pricing keeps delivery pass-through and takes 2% of merchandise', () => {
   const out = storePricing({ merchandiseKobo: 5000000, deliveryKobo: 150000, percent: 2 });

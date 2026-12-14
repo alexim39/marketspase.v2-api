@@ -16,9 +16,9 @@ import {
 
 export const TRAINING_MILESTONES = ['ipo', 'qsg', 'smo', 'leadership'];
 export const TRAINING_MILESTONE_LABELS = {
-  ipo: 'IPO',
-  qsg: 'QSG',
-  smo: 'SMO',
+  ipo: 'Orientation',
+  qsg: 'Selling',
+  smo: 'Sales OS',
   leadership: 'Leadership',
 };
 export const TRAINING_STATUSES = ['draft', 'published', 'archived'];

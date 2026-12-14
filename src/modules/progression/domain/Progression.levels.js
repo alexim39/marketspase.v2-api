@@ -68,7 +68,7 @@ export const formatLatency = (ms) => {
 
 /** Training milestones under upline confirmation (abuse-proofed). */
 export const TRAINING_CONFIRM_KEYS = ['ipo', 'qsg', 'smo', 'leadership'];
-export const TRAINING_KEY_LABELS = { ipo: 'IPO', qsg: 'QSG', smo: 'SMO', leadership: 'Leadership' };
+export const TRAINING_KEY_LABELS = { ipo: 'Orientation', qsg: 'Selling', smo: 'Sales OS', leadership: 'Leadership' };
 
 /**
  * All upline-confirmed milestones — training plus the trust legs that were
@@ -77,9 +77,9 @@ export const TRAINING_KEY_LABELS = { ipo: 'IPO', qsg: 'QSG', smo: 'SMO', leaders
  */
 export const CONFIRMABLE_KEYS = ['ipo', 'qsg', 'smo', 'leadership', 'fullTime', 'office', 'onboardingSession'];
 export const CONFIRM_KEY_LABELS = {
-  ipo: 'IPO',
-  qsg: 'QSG',
-  smo: 'SMO',
+  ipo: 'Orientation',
+  qsg: 'Selling',
+  smo: 'Sales OS',
   leadership: 'Leadership',
   fullTime: 'Full-time',
   office: 'Office',
@@ -138,8 +138,8 @@ export const leadershipSkills = (signals = {}) => {
  * Entry gates. Each requirement: {key, label, action, met}.
  *
  * The ladder is training-led:
- *   Builder     IPO + QSG + 1 personal recruit
- *   Leader      SMO + 3 personal recruits + 5 active team members
+ *   Builder     Orientation + Selling + 1 personal recruit
+ *   Leader      Sales OS + 3 personal recruits + 5 active team members
  *   Ambassador  Leadership course + 5 personal recruits + 3 downline Leaders
  *
  * `signals.recruits` counts personally referred direct children only;
@@ -159,19 +159,19 @@ export const gate = (level, signals = {}, m = {}) => {
   switch (normalizeLevel(level)) {
     case 'builder':
       return [
-        req('ipo', 'Complete IPO', 'Take the IPO course in the Training Center', confirmed(m.ipo)),
-        req('qsg', 'Complete QSG', 'Take the QSG course in the Training Center', confirmed(m.qsg)),
+        req('ipo', 'Complete Platform Orientation', 'Take Platform Orientation & Business Model in the Training Center', confirmed(m.ipo)),
+        req('qsg', 'Complete Product Selling Essentials', 'Take Product Selling Essentials in the Training Center', confirmed(m.qsg)),
         req('recruits', 'Connect one personal recruit', 'Invite one partner through your own referral link', (signals.recruits ?? 0) >= 1, 1),
       ];
     case 'leader':
       return [
-        req('smo', 'Complete SMO', 'Take the SMO course in the Training Center', confirmed(m.smo)),
+        req('smo', 'Complete Sales Operating System', 'Take Sales Operating System in the Training Center', confirmed(m.smo)),
         req('recruits', 'Connect 3 personal recruits', 'Invite three partners through your own referral link', (signals.recruits ?? 0) >= 3, 3),
         req('activeTeam', 'Grow 5 active team members', 'Activate 5 team members with recent orders', (signals.activeDownline ?? 0) >= 5, 5),
       ];
     case 'ambassador':
       return [
-        req('leadership', 'Complete Leadership Development', 'Take the Leadership course in the Training Center', confirmed(m.leadership)),
+        req('leadership', 'Complete Team & Sales Leadership', 'Take Team & Sales Leadership in the Training Center', confirmed(m.leadership)),
         req('recruits', 'Connect 5 personal recruits', 'Invite five partners through your own referral link', (signals.recruits ?? 0) >= 5, 5),
         req('downlineLeaders', 'Raise 3 downline Leaders', 'Develop 3 downline members to Leader or Ambassador', (signals.downlineLeaders ?? 0) >= 3, 3),
       ];

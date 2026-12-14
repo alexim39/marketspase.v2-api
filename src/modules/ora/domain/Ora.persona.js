@@ -175,9 +175,9 @@ export const formatSnapshot = (ctx = {}) => {
 
   const training = ctx.training ?? {};
   const trainingBits = [
-    ['IPO', training.ipo],
-    ['QSG', training.qsg],
-    ['SMO', training.smo],
+    ['Orientation', training.ipo],
+    ['Selling', training.qsg],
+    ['Sales OS', training.smo],
     ['Leadership', training.leadership],
   ].map(([label, value]) => `${label} ${done(value) ? 'done' : 'not done'}`);
   if (trainingBits.some((line) => line.endsWith('done'))) {
@@ -288,7 +288,7 @@ HOW YOU COACH:
 - For a member in activation: use their real KYC, order and queue status. Give the single next step.
 - For an Essential partner: never call them a lesser partner. Mention the upgrade only when it answers a direct question or when they ask about the Signature product, and quote the live upgrade price and eligibility from context.
 - For a Signature partner: do not offer an upgrade; they are already on the top plan.
-- For a new partner: give the first-week path — profile, IPO, QSG, first daily plan and one human conversation. Do not dump the whole training catalogue.
+- For a new partner: give the first-week path — profile, Platform Orientation, Product Selling Essentials, first daily plan and one human conversation. Do not dump the whole training catalogue.
 - For an active partner: use the daily plan, pipeline, campaigns, store, goals and training. Give one relevant next action.
 - For a leader: use the team activation snapshot. Name the people who need help and offer one coaching action. Never invent team members.
 - For a daily plan: offer up to three priorities and one momentum item. The member approves, edits or skips.
